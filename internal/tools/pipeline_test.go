@@ -137,7 +137,7 @@ func TestPipelineSourcesUseExistingPreparation(t *testing.T) {
 		{"get_disk_usage", "df", `{}`}, {"get_top_processes", "ps", `{"limit":1}`},
 		{"search_processes", "pgrep", `{"pattern":"worker"}`},
 		{"get_service_status", "systemctl", `{"service":"nginx"}`}, {"get_service_logs", "journalctl", `{}`},
-		{"list_failed_services", "systemctl", `{}`}, {"list_containers", "docker", `{}`},
+		{"list_failed_services", "systemctl", `{}`}, {"list_containers", "docker", `{}`}, {"get_container_stats", "docker", `{"limit":1}`},
 		{"get_ip_rules", "ip", `{}`}, {"get_ip_routes", "ip", `{"table":"default"}`},
 		{"get_route_to", "ip", `{"destination":"127.0.0.1","mark":42}`}, {"ping_host", "ping", `{"destination":"127.0.0.1"}`},
 		{"get_network_sockets", "ss", `{}`}, {"get_network_interfaces", "ip", `{}`}, {"get_ip_neighbors", "ip", `{}`},
@@ -175,14 +175,16 @@ func TestPipelineSchemaSourcesAndFilters(t *testing.T) {
 	}
 	properties := schema["properties"].(map[string]any)
 	sourceVariants := properties["source"].(map[string]any)["oneOf"].([]any)
-	tcp, excluded := false, ""
+	tcp, containerStats, excluded := false, false, ""
 	for _, raw := range sourceVariants {
 		variant := raw.(map[string]any)["properties"].(map[string]any)
 		tool := variant["tool"].(map[string]any)["enum"].([]any)[0].(string)
 		switch tool {
 		case "check_tcp_port":
 			tcp = true
-		case "get_memory", "list_directory", "check_tls_certificate":
+		case "get_container_stats":
+			containerStats = true
+		case "get_memory", "list_directory", "check_tls_certificate", "get_host_info", "get_mounts", "inspect_process":
 			excluded = tool
 		}
 		if tool == "get_top_processes" {
@@ -199,8 +201,8 @@ func TestPipelineSchemaSourcesAndFilters(t *testing.T) {
 			}
 		}
 	}
-	if !tcp || excluded != "" {
-		t.Fatalf("pipeline sources: tcp=%t unexpected=%q", tcp, excluded)
+	if !tcp || !containerStats || excluded != "" {
+		t.Fatalf("pipeline sources: tcp=%t containerStats=%t unexpected=%q", tcp, containerStats, excluded)
 	}
 	filterVariants := properties["filters"].(map[string]any)["items"].(map[string]any)["oneOf"].([]any)
 	count, invert := false, false
@@ -227,6 +229,7 @@ func TestPipelineRejectsUnsafeInputBeforeExecution(t *testing.T) {
 	for _, raw := range []string{
 		`{}`, `null`, `{"source":{"tool":"sh","args":{"command":"true"}}}`,
 		`{"source":{"tool":"list_hosts"}}`, `{"source":{"tool":"run_pipeline"}}`, `{"source":{"tool":"get_memory"}}`,
+		`{"source":{"tool":"get_host_info"}}`, `{"source":{"tool":"get_mounts"}}`, `{"source":{"tool":"inspect_process","args":{"pid":1}}}`,
 		`{"source":{"tool":"list_directory","args":{"path":"/"}}}`, `{"source":{"tool":"check_tls_certificate","args":{"destination":"example.com"}}}`,
 		`{"source":{"tool":"get_service_logs","args":{"host_id":"web"}}}`,
 		`{"source":{"tool":"get_service_logs","args":{"destination":"127.0.0.1"}}}`,

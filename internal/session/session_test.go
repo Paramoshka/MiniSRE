@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"mini-sre/internal/agent"
@@ -108,6 +110,119 @@ func TestSessionFinalAnswerAfterFiveToolRounds(t *testing.T) {
 				t.Fatalf("final answer failed: response=%+v err=%v history=%d", resp, err, len(s.History))
 			}
 		})
+	}
+}
+
+func TestSessionParallelReadOnlyToolCallsAndMutatingBarriers(t *testing.T) {
+	firstBatchBothStarted := make(chan struct{})
+	var firstBatchEntered atomic.Int32
+	var phase atomic.Int32
+	var active, maxObserved atomic.Int32
+	var announced []string
+
+	s := &Session{
+		Tools: []agent.Tool{
+			{Name: "ro_slow"},
+			{Name: "ro_fast"},
+			{Name: "mutate", Mutating: true},
+			{Name: "ro_many"},
+		},
+		OnToolCall: func(call agent.ToolCall) {
+			announced = append(announced, call.ID)
+		},
+	}
+
+	s.Turn = func(_ context.Context, req agent.Request) (*agent.Response, error) {
+		if req.Messages[len(req.Messages)-1].Role == agent.RoleUser {
+			calls := []agent.ToolCall{
+				{ID: "c1", Name: "ro_slow"},
+				{ID: "c2", Name: "ro_fast"},
+				{ID: "c3", Name: "mutate"},
+			}
+			for i := range 10 {
+				calls = append(calls, agent.ToolCall{ID: fmt.Sprintf("m%d", i), Name: "ro_many"})
+			}
+			return &agent.Response{ToolCalls: calls}, nil
+		}
+		return &agent.Response{Content: "all checked"}, nil
+	}
+
+	s.RunTool = func(_ context.Context, call agent.ToolCall) (string, error) {
+		cur := active.Add(1)
+		for {
+			prev := maxObserved.Load()
+			if cur <= prev || maxObserved.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer active.Add(-1)
+
+		switch call.Name {
+		case "ro_slow":
+			if phase.Load() != 0 {
+				t.Errorf("ro_slow ran in unexpected phase %d", phase.Load())
+			}
+			if firstBatchEntered.Add(1) == 2 {
+				close(firstBatchBothStarted)
+			}
+			<-firstBatchBothStarted
+			return "slow-ok", nil
+		case "ro_fast":
+			if phase.Load() != 0 {
+				t.Errorf("ro_fast ran in unexpected phase %d", phase.Load())
+			}
+			if firstBatchEntered.Add(1) == 2 {
+				close(firstBatchBothStarted)
+			}
+			<-firstBatchBothStarted
+			return "fast-ok", nil
+		case "mutate":
+			if cur != 1 {
+				t.Errorf("mutating tool overlapped with %d active calls", cur)
+			}
+			if firstBatchEntered.Load() != 2 {
+				t.Errorf("mutating tool ran before preceding read-only batch finished")
+			}
+			phase.Store(1)
+			return "mutated", nil
+		case "ro_many":
+			if phase.Load() != 1 {
+				t.Errorf("post-barrier read-only tool ran before mutating barrier completed")
+			}
+			return "many-" + call.ID, nil
+		default:
+			return "", fmt.Errorf("unexpected tool %s", call.Name)
+		}
+	}
+
+	resp, err := s.Ask(context.Background(), "check")
+	if err != nil || resp.Content != "all checked" {
+		t.Fatalf("Ask = %+v, %v", resp, err)
+	}
+	if maxObserved.Load() > maxParallelToolCalls {
+		t.Fatalf("max concurrent calls = %d, exceeded cap %d", maxObserved.Load(), maxParallelToolCalls)
+	}
+	if maxObserved.Load() < 2 {
+		t.Fatalf("expected concurrent execution for read-only batch, got maxObserved=%d", maxObserved.Load())
+	}
+
+	wantOrder := []string{"c1", "c2", "c3", "m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9"}
+	if !slices.Equal(announced, wantOrder) {
+		t.Fatalf("OnToolCall order = %v, want %v", announced, wantOrder)
+	}
+
+	var gotIDs, gotContents []string
+	for _, msg := range s.History {
+		if msg.Role == agent.RoleTool {
+			gotIDs = append(gotIDs, msg.ToolCallID)
+			gotContents = append(gotContents, msg.Content)
+		}
+	}
+	if !slices.Equal(gotIDs, wantOrder) {
+		t.Fatalf("tool result IDs = %v, want %v", gotIDs, wantOrder)
+	}
+	if gotContents[0] != "slow-ok" || gotContents[1] != "fast-ok" || gotContents[2] != "mutated" || gotContents[12] != "many-m9" {
+		t.Fatalf("unexpected tool result contents: %v", gotContents)
 	}
 }
 

@@ -11,15 +11,43 @@ import (
 	"mini-sre/internal/remote"
 )
 
+const (
+	systemdStatusProperties = "LoadState,UnitFileState,ActiveState,SubState,Result,ExecMainStatus,NRestarts,ActiveEnterTimestamp,InactiveEnterTimestamp,ExecMainExitTimestamp,MemoryCurrent,MemoryMax,TasksCurrent,FragmentPath,Triggers,TriggeredBy"
+	dockerStatusFormat      = `{"State":{{json .State}},"RestartCount":{{json .RestartCount}},"Memory":{{json .HostConfig.Memory}},"NanoCpus":{{json .HostConfig.NanoCpus}},"PidsLimit":{{json .HostConfig.PidsLimit}},"RestartPolicy":{{json .HostConfig.RestartPolicy}}}`
+)
+
 var (
 	serviceName   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.:@\\-]*$`)
 	journalBootID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+	systemdUnitSuffixes = []string{
+		".service",
+		".socket",
+		".timer",
+		".mount",
+		".automount",
+		".target",
+		".path",
+		".slice",
+		".scope",
+		".swap",
+		".device",
+	}
 )
 
 type ServiceTarget struct {
 	Name    string `json:"service"`
 	Backend string `json:"backend"`
 	Scope   string `json:"scope"`
+}
+
+func hasSystemdUnitSuffix(name string) bool {
+	for _, suffix := range systemdUnitSuffixes {
+		if len(name) > len(suffix) && strings.HasSuffix(name, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s ServiceTarget) normalized(required bool) (ServiceTarget, error) {
@@ -46,9 +74,9 @@ func (s ServiceTarget) normalized(required bool) (ServiceTarget, error) {
 		return s, nil
 	}
 	if !serviceName.MatchString(s.Name) {
-		return ServiceTarget{}, errors.New("tools: invalid service name; use one service or container ID, without patterns")
+		return ServiceTarget{}, errors.New("tools: invalid service name; use one unit or container ID, without patterns")
 	}
-	if s.Backend == "systemd" && !strings.HasSuffix(s.Name, ".service") {
+	if s.Backend == "systemd" && !hasSystemdUnitSuffix(s.Name) {
 		s.Name += ".service"
 	}
 	return s, nil
@@ -60,14 +88,14 @@ func serviceStatusCommand(target ServiceTarget) (remote.Command, ServiceTarget, 
 		return remote.Command{}, target, err
 	}
 	if target.Backend == "systemd" {
-		flags := []string{"show", "--no-pager", "--property=LoadState,ActiveState,SubState,Result,ExecMainStatus"}
+		flags := []string{"show", "--no-pager", "--property=" + systemdStatusProperties}
 		if target.Scope == "user" {
 			flags = append(flags, "--user")
 		}
 		flags = append(flags, "--", target.Name)
 		return remote.Command{Program: "systemctl", Args: flags}, target, nil
 	}
-	return remote.Command{Program: "docker", Args: []string{"inspect", "--type=container", "--format={{json .State}}", "--", target.Name}}, target, nil
+	return remote.Command{Program: "docker", Args: []string{"inspect", "--type=container", "--format=" + dockerStatusFormat, "--", target.Name}}, target, nil
 }
 
 func failedServicesCommand(args toolArgs) (remote.Command, error) {
@@ -115,7 +143,7 @@ func (t *Tools) ServiceStatus(ctx context.Context, hostID string, target Service
 	}
 	result, err := t.command(ctx, hostID, cmd.Program, cmd.Args...)
 	if err == nil && target.Backend == "systemd" && strings.Contains(result.Stdout, "LoadState=not-found") {
-		return "", fmt.Errorf("tools: service %q not found in %s scope", target.Name, target.Scope)
+		return "", fmt.Errorf("tools: unit %q not found in %s scope", target.Name, target.Scope)
 	}
 	if err != nil {
 		return "", err

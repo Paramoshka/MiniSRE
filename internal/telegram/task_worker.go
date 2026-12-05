@@ -8,6 +8,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"mini-sre/internal/agent"
@@ -55,23 +56,23 @@ func (b *Bot) checkTask(ctx context.Context, task scheduledTask) taskOutcome {
 	}
 	s.Tools = allowedTools
 	run := s.RunTool
-	probeSucceeded, probeFailed := false, false
+	var probeSucceeded, probeFailed atomic.Bool
 	if run != nil {
 		s.RunTool = func(ctx context.Context, call agent.ToolCall) (string, error) {
 			if mutating[call.Name] {
-				probeFailed = true
+				probeFailed.Store(true)
 				return "", errors.New("tasks: mutating tools are forbidden in scheduled checks")
 			}
 			if !slices.Contains(b.users(), task.OwnerID) {
-				probeFailed = true
+				probeFailed.Store(true)
 				return "", errors.New("tasks: owner access revoked")
 			}
 			out, err := run(ctx, call)
 			if call.Name != "list_hosts" {
 				if err != nil {
-					probeFailed = true
+					probeFailed.Store(true)
 				} else {
-					probeSucceeded = true
+					probeSucceeded.Store(true)
 				}
 			}
 			return out, err
@@ -90,7 +91,7 @@ func (b *Bot) checkTask(ctx context.Context, task scheduledTask) taskOutcome {
 		!validTaskStatus(result.Status, false) || strings.TrimSpace(result.Summary) == "" {
 		return taskOutcome{"unknown", localized(language, "Модель вернула некорректный результат проверки.", "The model returned an invalid check result.")}
 	}
-	if !probeSucceeded || (probeFailed && result.Status == "ok") {
+	if !probeSucceeded.Load() || (probeFailed.Load() && result.Status == "ok") {
 		return taskOutcome{"unknown", localized(language, "Инструменты не подтвердили результат проверки. ", "The tools did not confirm the check result. ") + result.Summary}
 	}
 	return result
