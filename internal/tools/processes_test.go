@@ -213,11 +213,20 @@ func TestTopProcessesLocally(t *testing.T) {
 	}
 	for _, sortBy := range sortModes {
 		out, err := call(context.Background(), json.RawMessage(`{"sort_by":"`+sortBy+`","limit":3}`))
-		if err != nil || !strings.Contains(out, "COMMAND") || !strings.Contains(out, "PID") {
+		if err != nil {
 			t.Fatalf("real local process report (%s): %q, %v", sortBy, out, err)
 		}
-		if sortBy == "cpu_interval" && !strings.Contains(out, "1-second interval") {
-			t.Fatalf("real interval report: %q", out)
+		if sortBy == "cpu_interval" {
+			// On a quiet CI runner, top -i can legitimately observe zero non-idle tasks.
+			hasTable := strings.Contains(out, "COMMAND") && strings.Contains(out, "PID")
+			hasEmptyIdleNotice := strings.Contains(out, "No non-idle processes were observed during the 1-second interval")
+			if !strings.Contains(out, "1-second interval") || (!hasTable && !hasEmptyIdleNotice) {
+				t.Fatalf("real interval report: %q", out)
+			}
+			continue
+		}
+		if !strings.Contains(out, "COMMAND") || !strings.Contains(out, "PID") {
+			t.Fatalf("real local process report (%s): %q", sortBy, out)
 		}
 	}
 	if _, err := call(context.Background(), json.RawMessage(`{"host_id":"missing"}`)); err == nil {

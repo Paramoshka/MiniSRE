@@ -62,6 +62,8 @@ type toolArgs struct {
 	HostID string `json:"host_id"`
 	Path   string `json:"path"`
 	ServiceTarget
+	Container    string `json:"container"`
+	PID          *int   `json:"pid"`
 	Lines        *int   `json:"lines"`
 	SinceMinutes *int   `json:"since_minutes"`
 	Priority     string `json:"priority"`

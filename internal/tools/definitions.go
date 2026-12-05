@@ -111,6 +111,7 @@ func baseDefinitions() []Definition {
 				return strings.Join(t.Runner.Hosts(), "\n"), nil
 			}),
 		},
+		hostInfoDefinition(),
 		{
 			Name:        "get_load_average",
 			Description: "Get host load average for the last 1, 5 and 15 minutes with running/total process counts. host_id defaults to local.",
@@ -154,6 +155,7 @@ func baseDefinitions() []Definition {
 				return diskCommand(args.Path), nil
 			}),
 		},
+		mountsDefinition(),
 		directoryUsageDefinition(),
 		diskIODefinition(),
 		{
@@ -192,9 +194,10 @@ func baseDefinitions() []Definition {
 				ExitOK: diagnosticExit,
 			},
 		},
+		inspectProcessDefinition(),
 		{
-			Name: "get_service_status", Description: "Read systemd service or Docker container state. backend defaults to systemd; scope defaults to system. Use scope=user for user systemd services. Does not restart services.",
-			Parameters: json.RawMessage(`{"type":"object","properties":{"host_id":{"type":"string"},"service":{"type":"string","description":"Systemd service name or Docker container name/ID."},"backend":{"type":"string","enum":["systemd","docker"]},"scope":{"type":"string","enum":["system","user"],"description":"Systemd only: system (default) or the executing user's service manager."}},"required":["service"],"additionalProperties":false}`),
+			Name: "get_service_status", Description: "Read systemd unit or Docker container state, restarts and resource limits. backend defaults to systemd; scope defaults to system (use scope=user for user systemd units). Systemd names default to .service when no unit suffix is supplied, and also accept explicit .socket, .timer, .mount, .automount, .target, .path, .slice, .scope, .swap and .device suffixes. Docker returns State, RestartCount, Memory, NanoCpus, PidsLimit and RestartPolicy. Does not restart services.",
+			Parameters: json.RawMessage(`{"type":"object","properties":{"host_id":{"type":"string"},"service":{"type":"string","description":"Systemd unit name (defaults to .service if no unit suffix is given) or Docker container name/ID."},"backend":{"type":"string","enum":["systemd","docker"]},"scope":{"type":"string","enum":["system","user"],"description":"Systemd only: system (default) or the executing user's service manager."}},"required":["service"],"additionalProperties":false}`),
 			Run: standard(func(ctx context.Context, t *Tools, args toolArgs) (string, error) {
 				return t.ServiceStatus(ctx, args.HostID, args.ServiceTarget)
 			}),
@@ -213,7 +216,7 @@ func baseDefinitions() []Definition {
 			Pipeline: pipelineCommand(failedServicesCommand),
 		},
 		{
-			Name: "get_service_logs", Description: "Read recent journalctl or Docker container logs. backend defaults to systemd; scope defaults to system. Use scope=user for user systemd services; omit service for the selected journal. Systemd only: priority selects a minimum severity, boot selects the current, previous or an explicit boot ID, and output=cat omits timestamps and metadata for counting repeated messages. Defaults: 100 records from the last 60 minutes. No follow mode.",
+			Name: "get_service_logs", Description: "Read recent journalctl or Docker container logs. backend defaults to systemd; scope defaults to system. Use scope=user for user systemd units; omit service for the selected journal. Systemd names default to .service when no unit suffix is given, and also accept explicit .socket, .timer, .mount, .target and other unit suffixes. Systemd only: priority selects a minimum severity, boot selects the current, previous or an explicit boot ID, and output=cat omits timestamps and metadata for counting repeated messages. Defaults: 100 records from the last 60 minutes. No follow mode.",
 			Parameters: json.RawMessage(`{"type":"object","properties":{"host_id":{"type":"string"},"service":{"type":"string"},"backend":{"type":"string","enum":["systemd","docker"]},"scope":{"type":"string","enum":["system","user"],"description":"Systemd only: system (default) or the executing user's journal."},"lines":{"type":"integer","minimum":1,"maximum":500},"since_minutes":{"type":"integer","minimum":1},"priority":{"type":"string","enum":["emerg","alert","crit","err","warning","notice","info","debug"],"description":"Systemd only: minimum journal severity."},"boot":{"type":"string","description":"Systemd only: current, previous, or a 32-character lowercase hexadecimal boot ID."},"output":{"type":"string","enum":["short-iso","cat"],"description":"Systemd only: output format; cat omits timestamps and metadata, useful before count."}},"additionalProperties":false}`),
 			Run: standard(func(ctx context.Context, t *Tools, args toolArgs) (string, error) {
 				return t.ServiceLogs(ctx, args)
@@ -235,6 +238,7 @@ func baseDefinitions() []Definition {
 				return remote.Stage{Commands: []remote.Command{cmd}, HeadLines: limit}, nil
 			}),
 		},
+		containerStatsDefinition(),
 		{
 			Name:        "list_user_sessions",
 			Description: "Show active login sessions: w output (user, TTY, remote host, login time, idle, current command) and the logind session list. On systemd hosts w reads logind, not utmp; the from field may be a hostname or IP depending on the procps build and what the login program registered. Set session_id to one logind session ID (like 41 or c1) to return loginctl session-status details instead: origin, service, leader and processes. An unfamiliar or long-idle session is not by itself a compromise; administrators often leave sessions open. Defaults: host_id=local. Read-only.",

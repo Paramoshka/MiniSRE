@@ -7,7 +7,7 @@ agent in natural language; the tool names below describe the API it uses.
 
 - [Command dependencies](#command-dependencies)
 - [Tool reference](#tool-reference)
-- [Services and logs](#services-and-logs), [processes](#processes), [memory and pressure](#memory-and-pressure), [files](#files)
+- [Host baseline](#host-baseline), [services and logs](#services-and-logs), [processes](#processes), [memory and pressure](#memory-and-pressure), [files](#files)
 - [User sessions and logins](#user-sessions-and-logins)
 - [Disk space and I/O](#disk-space-and-io)
 - [Network](#network-diagnostics), [Throughput](#throughput-tests), [DNS](#dns), [HTTP](#http-checks-and-downloads), [TLS certificates](#tls-certificates)
@@ -19,11 +19,16 @@ agent in natural language; the tool names below describe the API it uses.
 Commands are needed on the host where a probe runs, locally or over SSH.
 
 Base probes require Linux with `/proc/loadavg` and GNU `cat` and `df`.
+`get_host_info` requires `/proc/uptime`, `/proc/stat`, `cat` and `grep`;
+`nproc`, `uname`, `/etc/os-release` (or `/usr/lib/os-release`), `date` and
+systemd `timedatectl` are optional and reported as limitations when absent.
+`get_mounts` reads `/proc/mounts` with `cat`.
 `get_disk_io` additionally needs `env` and sysstat `iostat` supporting
 `-d -x -k -y`. `get_directory_usage` needs GNU `du`, `timeout`, `readlink`
 and `stat`. Missing commands are reported; the bot does not install packages.
 
-Systemd probes need `systemctl` and `journalctl`; Docker probes need the Docker
+Systemd probes need `systemctl` and `journalctl`; Docker probes (`list_containers`,
+`get_container_stats`, and Docker service status/logs) need the Docker
 CLI and access to its daemon. These commands must be available in the SSH user's
 noninteractive PATH on remote hosts. Commands run as the current local or SSH
 user; the agent does not invoke `sudo`.
@@ -36,6 +41,8 @@ returns journal events only. Journal reads require the executing user's access,
 such as `systemd-journal` group membership.
 
 Process probes require `ps` and `pgrep` from procps-ng, locally or in the SSH user's PATH.
+`inspect_process` requires `/proc/<pid>/status` and `cat`, and uses `ps` and
+`grep` for supplementary runtime, cgroup, limit, OOM and `wchan` metadata.
 The `get_vmstat` probe requires procps-ng `vmstat` with `-w`, `-n`, `-y` and
 `-S K` support on the selected host. `get_top_processes` with
 `sort_by=cpu_interval` additionally requires procps-ng `top` with `-b`, `-n`,
@@ -82,18 +89,22 @@ The optional [containerlab tools](containerlab.md) require an explicit enabled
 | Tool | Other arguments | Behavior |
 |---|---|---|
 | `list_hosts` | none | list configured IDs and `local` |
+| `get_host_info` | none | online/allowed logical CPUs, uptime, boot time, OS release, kernel/arch, host UTC clock and `timedatectl` NTP state |
 | `get_load_average` | none | load for 1, 5, 15 minutes and process counts |
 | `get_vmstat` | none | three samples at one-second intervals: CPU, runnable/blocked processes, memory, swap and block I/O; excludes the since-boot report |
 | `get_memory` | none | memory, swap, PSI stall averages and OOM/reclaim counters from `/proc`; unavailable sources are reported as limitations |
 | `get_disk_usage` | `path`, default `/` | total, used, available bytes and inode counts, with usage percentages; unsupported inode statistics are unavailable |
+| `get_mounts` | `read_only_only=false`, `include_virtual=false`, `limit=100` (1..500) | mounted filesystems and `rw`/`ro` options from `/proc/mounts`; virtual filesystems omitted by default |
 | `get_directory_usage` | required `path`; `limit=10` (1..50) | allocated bytes in the directory and its largest immediate subdirectories; bounded recursive scan on one filesystem |
 | `get_disk_io` | none | three one-second per-device samples of read/write rates, latency, queue length and utilization |
 | `get_top_processes` | `sort_by`, default `memory`; `limit`, default `10` | descending ranking by RSS, lifetime-average CPU, or one-second interval CPU (`cpu_interval` via `top`), with PID, user, CPU%, MEM%, RSS in KiB and process name |
 | `search_processes` | required `pattern`; `limit=100` | case-insensitive literal name search across all visible processes, returning PID and name |
-| `get_service_status` | required `service`; `backend`, default `systemd`; `scope`, default `system` | systemd unit state or Docker container `.State` |
+| `inspect_process` | required `pid` | per-PID state, PPID, UID/GID, threads, cgroup, memory/swap breakdown, FD slot capacity, limits, OOM score and `wchan` |
+| `get_service_status` | required `service`; `backend`, default `systemd`; `scope`, default `system` | systemd unit state, restarts, timestamps and memory/task properties, or Docker `.State`, `RestartCount` and resource limits |
 | `get_service_logs` | `service`, `backend`, `scope`, `lines`, `since_minutes`, `priority`, `boot`, `output` | recent journal or container logs; systemd priority, boot and output-format filters |
 | `list_failed_services` | `scope`, default `system` | failed systemd units via `systemctl --failed`; empty output means none in that scope |
 | `list_containers` | `running_only=false`, `limit=100` | Docker containers with ID, name, image, state, status and ports; includes stopped containers by default |
+| `get_container_stats` | optional `container`; `limit=100` (1..500) | one-shot `docker stats --no-stream` snapshot of CPU%, memory usage/limit, cumulative network/block I/O and PIDs |
 | `list_user_sessions` | optional `session_id` | active sessions via `w` and logind; `session_id` returns `loginctl session-status` details for one session |
 | `get_login_history` | optional `user`; `since_minutes=1440`, `limit=50` | login records via wtmpdb/`last` plus SSH authentication events from the journal; sources-and-storage footer |
 | `read_file` | required `path`; `start_line=1`, `lines=100`, `tail=false` | read a line range or the last lines of one file |
@@ -119,6 +130,23 @@ The optional [containerlab tools](containerlab.md) require an explicit enabled
 | `lab_run` | required `host_id`, `name`, `node`, `checks` | bounded node diagnostics; explicit per-check statuses |
 | `lab_destroy` | required `host_id`; `name` or `all_mine=true` | delete only registered helper-owned labs |
 
+## Host baseline
+
+`get_host_info` reads `/proc/uptime` and `/proc/stat` (`cpuN` and `btime`) to
+report online logical CPUs, uptime and boot timestamp. When `nproc` reports a
+different CPU affinity limit, both counts are shown. Optional `uname -srm`,
+`/etc/os-release` (falling back to `/usr/lib/os-release`), `date -u` and
+`timedatectl show` add OS release, kernel/architecture, current host UTC time,
+timezone and NTP synchronization state (`NTP` and `NTPSynchronized`).
+
+Use `get_host_info` alongside `get_load_average` so load averages are judged
+against actual CPU count, and to spot recent reboots or unsynchronized clocks.
+Inside cgroup-limited containers, CPU quotas may restrict capacity below online
+host CPUs. Unavailable optional commands (such as `timedatectl` in minimal
+containers) are reported as limitations rather than proof of clock drift; missing
+or truncated `/proc/uptime` or `/proc/stat` is an error. `get_host_info` is not a
+pipeline source.
+
 ## Services and logs
 
 `list_failed_services` runs `systemctl --failed` and returns every failed unit,
@@ -137,9 +165,28 @@ be available to the executing user. An empty list is a diagnostic result; a daem
 or permission failure is an error. Neither discovery tool proves that a unit or
 container is healthy.
 
-`backend` is `systemd` or `docker`, selected per request. Systemd names may omit
-the `.service` suffix; Docker targets are container names or IDs, not Compose or
-Swarm service names. An inactive/failed unit or exited container is a valid
+`get_container_stats` runs `docker stats --no-stream` and returns a one-shot
+snapshot of running containers: ID, name, CPU%, memory usage vs limit, memory %,
+cumulative network and block I/O, and PID count. Optional `container` restricts
+the query to one container name or ID; `limit` accepts 1..500 rows (default 100).
+`MEM USAGE / LIMIT` reflects the container cgroup limit (or host memory when
+unlimited), `NET I/O` and `BLOCK I/O` are cumulative since container start rather
+than rates, and `CPU%` can exceed 100% on multi-core hosts. `get_container_stats`
+is also a pipeline source.
+
+`backend` is `systemd` or `docker`, selected per request. Systemd unit names
+without a known unit suffix (`.service`, `.socket`, `.timer`, `.mount`,
+`.automount`, `.target`, `.path`, `.slice`, `.scope`, `.swap`, `.device`) default
+to `.service`, while explicit suffixes such as `nginx.socket` or `apt-daily.timer`
+are preserved. Docker targets are container names or IDs, not Compose or
+Swarm service names. For systemd, `get_service_status` queries `LoadState`,
+`UnitFileState`, `ActiveState`, `SubState`, `Result`, `ExecMainStatus`,
+`NRestarts`, `ActiveEnterTimestamp`, `InactiveEnterTimestamp`,
+`ExecMainExitTimestamp`, `MemoryCurrent`, `MemoryMax`, `TasksCurrent`,
+`FragmentPath`, `Triggers` and `TriggeredBy`. For Docker, it returns JSON with
+`State` (including `OOMKilled`, `ExitCode`, `StartedAt`, `FinishedAt` and
+`Health`), `RestartCount`, `Memory`, `NanoCpus`, `PidsLimit` and `RestartPolicy`.
+An inactive/failed unit or exited container is a valid
 status result. Missing services, unavailable commands/daemons and permission
 errors are reported explicitly. For systemd logs, omit `service` to read the
 general journal. Docker logs require a container.
@@ -215,6 +262,15 @@ can prevent file creation even when bytes remain available. Unsupported or
 zero-total inode statistics are shown as unavailable, not healthy. Its pipeline
 source now includes `itotal`, `iused` and `iavail` after the existing byte columns.
 
+`get_mounts` reads `/proc/mounts` and reports access mode (`rw` or `ro`), target,
+filesystem type, source and mount options (`limit=1..500`, default 100). Kernel
+pseudo-filesystems (`proc`, `sysfs`, `cgroup2`, `devpts`, etc.) are omitted by
+default; set `include_virtual=true` to include them, or `read_only_only=true` to
+list only read-only mounts. Credential-like mount options (`password=`, `secret=`,
+`token=`, etc.) are redacted. `squashfs`, `iso9660` and some systemd/container
+bind mounts are read-only by design; correlate unexpected `ro` on writable
+storage (`ext4`, `xfs`, `btrfs`) with kernel or journal errors.
+
 `get_directory_usage` requires a specific absolute directory path. The root
 undergoes the same canonical-path checks as `list_directory`. GNU `du` scans
 recursively, prints a directory total (including immediate files) and immediate
@@ -240,8 +296,9 @@ the reported symptom. Do not add stacked-device counters as independent disks.
 Missing commands, unsupported columns, incomplete samples and truncated output
 are errors. A short healthy sample does not rule out an intermittent incident.
 
-These two new tools are available in chat and scheduled checks, but are not
-pipeline sources. They do not change host configuration or generate load tests.
+`get_mounts`, `get_directory_usage` and `get_disk_io` are available in chat and
+scheduled checks, and are not pipeline sources. They do not change host
+configuration or generate load tests.
 
 ## Processes
 
@@ -286,6 +343,17 @@ A match proves process existence, not service health or its relationship to a
 panel. Filtering `get_top_processes` cannot establish that a process is absent.
 `search_processes` is also a pipeline source; its match limit applies before
 downstream filters, and exit code 1 means no matches.
+
+`inspect_process` inspects one numeric `pid` using `/proc/<pid>/status`, `ps`,
+and `/proc/<pid>/{cgroup,limits,oom_score,oom_score_adj,wchan}`. It reports the
+15-character executable name, state (including `D` uninterruptible sleep and `Z`
+zombie), PPID, UID/GID, thread count, elapsed runtime, cgroup path (identifying
+the owning systemd unit or container), RSS/swap breakdown, FD table slot capacity
+(`FDSize`, not open descriptor count), selected resource limits, OOM score,
+kernel wait channel (`wchan`) and context switches. Sensitive `/proc` files
+(`cmdline`, `environ`, `mem`, `fd` and `fdinfo`) are never read. Missing
+`/proc/<pid>/status` is an error; unavailable secondary files or `ps` fields are
+reported as limitations. `inspect_process` is not a pipeline source.
 
 ## Memory and pressure
 
@@ -537,9 +605,11 @@ server name api.example.com".
 ## Pipelines and output files
 
 `run_pipeline` chooses a source by its existing tool name and arguments. Sources
-are all command-based diagnostic tools, including curl; `list_hosts`, `get_memory`,
-`list_directory`, `check_tls_certificate`, `measure_throughput`, nested pipelines
-and all `lab_*` tools are excluded. Source arguments keep their original
+are command-based diagnostic tools, including curl and `get_container_stats`;
+`list_hosts`, `get_host_info`, `get_memory`, `get_mounts`, `get_directory_usage`,
+`get_disk_io`, `inspect_process`, `get_login_history`, `list_directory`,
+`get_network_activity`, `check_tls_certificate`, `measure_throughput`, nested
+pipelines and all `lab_*` tools are excluded. Source arguments keep their original
 validation and defaults. `host_id` belongs to the pipeline, and applies to every stage. Source
 streams contain raw command output rather than standalone human-readable
 formatting; top processes still respects its requested row limit. In a pipeline,

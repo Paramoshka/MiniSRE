@@ -33,11 +33,11 @@ func TestServiceStatus(t *testing.T) {
 		backend, command, stdout string
 		wantErr                  bool
 	}{
-		{"systemd", "systemctl", "LoadState=loaded\nActiveState=active\nSubState=running\n", false},
-		{"systemd", "systemctl", "LoadState=loaded\nActiveState=failed\nResult=exit-code\nExecMainStatus=1\n", false},
+		{"systemd", "systemctl", "LoadState=loaded\nActiveState=active\nSubState=running\nNRestarts=0\n", false},
+		{"systemd", "systemctl", "LoadState=loaded\nActiveState=failed\nResult=exit-code\nExecMainStatus=1\nNRestarts=5\n", false},
 		{"systemd", "systemctl", "LoadState=loaded\nActiveState=inactive\nSubState=dead\n", false},
 		{"systemd", "systemctl", "LoadState=not-found\nActiveState=inactive\n", true},
-		{"docker", "docker", `{"Status":"exited","ExitCode":2}`, false},
+		{"docker", "docker", `{"State":{"Status":"exited","ExitCode":2},"RestartCount":3}`, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.backend+tt.stdout, func(t *testing.T) {
@@ -54,13 +54,53 @@ func TestServiceStatus(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tt.backend == "docker" {
-				if !strings.Contains(string(args), "--format={{json .State}}\n") || !strings.HasSuffix(string(args), "--\nnginx\n") {
+				if !strings.Contains(string(args), "--format="+dockerStatusFormat+"\n") || !strings.HasSuffix(string(args), "--\nnginx\n") {
 					t.Fatalf("unsafe or wrong Docker inspect: %s", args)
 				}
 			} else {
-				if !strings.HasSuffix(string(args), "--\nnginx.service\n") || strings.Contains(string(args), "--user\n") {
-					t.Fatalf("wrong systemd unit or default scope: %s", args)
+				if !strings.Contains(string(args), "--property="+systemdStatusProperties+"\n") || !strings.HasSuffix(string(args), "--\nnginx.service\n") || strings.Contains(string(args), "--user\n") {
+					t.Fatalf("wrong systemd unit, properties or default scope: %s", args)
 				}
+			}
+		})
+	}
+}
+
+func TestSystemdUnitSuffixesInStatusAndLogs(t *testing.T) {
+	for _, tc := range []struct {
+		input, wantUnit string
+	}{
+		{"nginx", "nginx.service"},
+		{"php8.3-fpm", "php8.3-fpm.service"},
+		{"mini-sre-lab-gc.timer", "mini-sre-lab-gc.timer"},
+		{"docker.socket", "docker.socket"},
+		{"var-lib-docker.mount", "var-lib-docker.mount"},
+		{"timers.target", "timers.target"},
+		{"system.slice", "system.slice"},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			argsFile := fakeCommand(t, "systemctl", "LoadState=loaded\nActiveState=active\n", "", "0")
+			if _, err := (&Tools{Runner: &remote.Runner{}}).ServiceStatus(context.Background(), "local", ServiceTarget{Name: tc.input}); err != nil {
+				t.Fatalf("ServiceStatus(%q): %v", tc.input, err)
+			}
+			args, err := os.ReadFile(argsFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasSuffix(string(args), "--\n"+tc.wantUnit+"\n") {
+				t.Fatalf("systemctl unit for %q = %s, want %s", tc.input, args, tc.wantUnit)
+			}
+
+			logArgsFile := fakeCommand(t, "journalctl", "entry\n", "", "0")
+			if _, err := (&Tools{Runner: &remote.Runner{}}).ServiceLogs(context.Background(), toolArgs{ServiceTarget: ServiceTarget{Name: tc.input}}); err != nil {
+				t.Fatalf("ServiceLogs(%q): %v", tc.input, err)
+			}
+			logArgs, err := os.ReadFile(logArgsFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(logArgs), "--unit="+tc.wantUnit+"\n") {
+				t.Fatalf("journalctl unit for %q = %s, want --unit=%s", tc.input, logArgs, tc.wantUnit)
 			}
 		})
 	}

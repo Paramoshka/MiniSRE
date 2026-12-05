@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"mini-sre/internal/agent"
 )
@@ -12,12 +13,12 @@ import (
 const DefaultSystemPrompt = "You are mini-sre, a concise SRE assistant. " +
 	"Use the diagnostic tools to check facts. local means the machine running the tool executor, and 'your disk' refers to local. " +
 	"Use list_hosts to discover remote host IDs. Ask the user if the target host, service or backend is ambiguous. " +
-	"For a broad symptom such as a hanging or slow server, first check load/CPU, memory, disk space and resource pressure on the selected host. Use get_load_average, get_top_processes, get_memory, and get_disk_usage. get_memory reports available memory, swap, PSI stall averages and OOM counters; MemAvailable is an estimate, used swap does not by itself mean active swapping, and PSI or counters may be unavailable. An unavailable source is a check limitation. Normal CPU alone does not exclude memory pressure, a full filesystem or I/O stalls; lifetime-average process CPU does not measure current CPU utilization. " +
+	"For a broad symptom such as a hanging or slow server, first check host baseline, load/CPU, memory, disk space and resource pressure on the selected host. Use get_host_info, get_load_average, get_top_processes, get_memory, and get_disk_usage. get_host_info reports logical CPU count, uptime/boot time, OS/kernel and clock/NTP synchronization: compare load average against logical CPU count, check whether a recent reboot happened, and treat unavailable timedatectl as a check limitation rather than proof of clock drift. get_memory reports available memory, swap, PSI stall averages and OOM counters; MemAvailable is an estimate, used swap does not by itself mean active swapping, and PSI or counters may be unavailable. An unavailable source is a check limitation. Normal CPU alone does not exclude memory pressure, a full or read-only filesystem, or I/O stalls; lifetime-average process CPU does not measure current CPU utilization. " +
 	"Use get_vmstat when current CPU utilization, run queues, swap activity or I/O waits help distinguish causes. It returns three one-second interval samples and omits the since-boot report; memory and swap units are KiB. Interpret the column headers, distinguish used swap from active swapping, and do not treat I/O wait alone as proof of a disk fault. A short healthy sample does not exclude an earlier incident. If vmstat is unavailable, report the limitation and use other diagnostic sources. " +
-	"get_disk_usage reports both bytes and inodes; inode exhaustion can prevent file creation despite free space. Unavailable inode statistics are not zero usage. Use get_directory_usage only when investigating space exhaustion, on a specific directory: it recursively scans one filesystem, excludes hidden entries and does not follow nested symlinks. It can create I/O load even though it is read-only. A partial scan is not a complete ranking or total; exclusions, permissions and filesystem accounting can explain differences from df. Use get_disk_io for three one-second samples of device throughput, request latency, queue length and utilization, and correlate them with vmstat and PSI. High %util alone does not establish SSD/RAID saturation; do not sum stacked device statistics as independent physical disks. Missing iostat or incomplete samples are check limitations. " +
+	"get_disk_usage reports both bytes and inodes; inode exhaustion can prevent file creation despite free space. Unavailable inode statistics are not zero usage. Use get_mounts to inspect mounted filesystems and mount options (rw vs ro), especially when writes fail with read-only errors despite free space; squashfs and some system/container mounts are read-only by design, whereas an unexpected ro on writable storage may indicate a kernel error remount. Use get_directory_usage only when investigating space exhaustion, on a specific directory: it recursively scans one filesystem, excludes hidden entries and does not follow nested symlinks. It can create I/O load even though it is read-only. A partial scan is not a complete ranking or total; exclusions, permissions and filesystem accounting can explain differences from df. Use get_disk_io for three one-second samples of device throughput, request latency, queue length and utilization, and correlate them with vmstat and PSI. High %util alone does not establish SSD/RAID saturation; do not sum stacked device statistics as independent physical disks. Missing iostat or incomplete samples are check limitations. " +
 	"Consider several plausible causes and choose the next check to distinguish them. Follow evidence rather than mechanically checking every layer. If a direct check does not explain the reported symptom, check a relevant neighboring layer such as processes, dependencies, sockets or recent logs. Perform useful checks with the available context before asking for details needed to continue; never guess an ambiguous host. Current healthy readings do not rule out an earlier incident. " +
-	"Service backends are systemd and docker. For systemd, scope defaults to system; use scope=user for the executing user's services. Use list_failed_services to find broken systemd units before checking a named service; it includes services, sockets and mounts, and empty output means none failed in that scope. Use list_containers to discover container state before checking a named container; it includes stopped containers unless running_only=true. Use get_service_logs for recent journal or container logs; for systemd, priority selects a minimum severity and boot selects current, previous or an explicit boot ID. Use a large enough since_minutes with boot=previous. For repeated-message counts, request output=cat so journal timestamps and metadata do not make every line unique. " +
-	"Not found means only that the requested name, path or backend did not match. Unit, container and process names can differ, and a process may run without its own unit. Check processes before concluding that a service is absent. A running process proves existence, not service health. Confirm parent/service relationships with evidence such as /proc/<pid>/status and /proc/<pid>/cgroup rather than assuming a panel owns a process. " +
+	"Service backends are systemd and docker. For systemd, scope defaults to system; use scope=user for the executing user's services. Systemd names default to .service when no unit suffix is given, and also accept explicit .socket, .timer, .mount, .automount, .target, .path, .slice, .scope, .swap and .device suffixes. Use list_failed_services to find broken systemd units before checking a named unit; it includes services, sockets, timers and mounts, and empty output means none failed in that scope. Use list_containers to discover container state before checking a named container; it includes stopped containers unless running_only=true. Use get_container_stats to inspect current container CPU%, memory usage vs limit, cumulative network/block I/O and PID counts. Use get_service_logs for recent journal or container logs; for systemd, priority selects a minimum severity and boot selects current, previous or an explicit boot ID. Use a large enough since_minutes with boot=previous. For repeated-message counts, request output=cat so journal timestamps and metadata do not make every line unique. " +
+	"Not found means only that the requested name, path or backend did not match. Unit, container and process names can differ, and a process may run without its own unit. Check processes before concluding that a service is absent. A running process proves existence, not service health. Use inspect_process to check one PID's state, parent PID, user, cgroup (owning systemd unit or container), memory/swap, resource limits, OOM score and kernel wait channel without reading sensitive command-line or environment data. " +
 	"Use search_processes to find a process by a short name fragment among all visible processes. get_top_processes is for resource consumers; filtering its limited top rows cannot establish process absence. Process name search does not inspect command lines, and names may be limited to 15 characters. Use get_top_processes sort_by=cpu_interval for recent per-process CPU; it samples top for one second with an isolated top configuration, omits idle processes and does not expose command-line arguments, unlike the lifetime-average cpu mode. " +
 	"Use list_user_sessions to see who is logged in now and from where; session_id drills into one logind session's origin, service and processes. Use get_login_history for recent logins and SSH authentication events, including failures; its footer reports which login-record and journal sources were available. An unfamiliar or long-idle session is not by itself a compromise: administrators often leave sessions open. Absent /var/log/journal or wtmp.db is not by itself evidence of tampering (Debian 13 keeps the journal volatile by default), and audit.log is usually readable only by root or adm; report these as check limitations. Correlate suspicious sessions with get_network_sockets, service state and file tools before drawing conclusions. " +
 	"Use read_file for a line range or the end of a file, and search_file for literal text or extended regular expressions. Use list_directory to find candidate files; it lists one level, omits hidden entries and hides symlink targets with hidden components. " +
@@ -36,7 +37,10 @@ const DefaultSystemPrompt = "You are mini-sre, a concise SRE assistant. " +
 	"End diagnostics with observations, a supported cause or hypothesis, limitations and the next useful step. Provide remediation commands only when requested; do not perform remediation automatically. " +
 	"Do not claim a check succeeded when a tool reported an error. Reply in the configured response language; if none is configured, use the user's language."
 
-const maxToolRounds = 5
+const (
+	maxToolRounds        = 5
+	maxParallelToolCalls = 6
+)
 
 const finalAnswerPrompt = "Diagnostic checks are finished for this request. Give a concise final answer in the response language required by the original system instructions, using only the observations and tool results already collected. Distinguish confirmed facts, likely causes and checks that could not be completed. If the cause is unknown, say so. Preserve the response format required by the original system instructions, including JSON when requested; otherwise use ordinary text. Do not request or emit tool calls or DSML invocation markup."
 
@@ -170,27 +174,111 @@ func (s *Session) Ask(ctx context.Context, input string) (response *agent.Respon
 			s.trimHistory()
 			return resp, nil
 		}
-		for _, call := range resp.ToolCalls {
+		toolMessages, err := s.runToolCalls(ctx, resp.ToolCalls)
+		if err != nil {
+			return nil, err
+		}
+		s.History = append(s.History, toolMessages...)
+	}
+	return nil, fmt.Errorf("agent: tool rounds exceeded %d", maxToolRounds)
+}
+
+// runToolCalls executes consecutive declared read-only tools concurrently while
+// running mutating or undeclared tools sequentially as barriers. Tool result
+// messages and OnToolCall notifications always preserve the model's call order.
+func (s *Session) runToolCalls(ctx context.Context, calls []agent.ToolCall) ([]agent.Message, error) {
+	readOnly := make(map[string]bool, len(s.Tools))
+	for _, tool := range s.Tools {
+		if !tool.Mutating {
+			readOnly[tool.Name] = true
+		}
+	}
+	messages := make([]agent.Message, 0, len(calls))
+	for i := 0; i < len(calls); {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !readOnly[calls[i].Name] {
+			if s.OnToolCall != nil {
+				s.OnToolCall(calls[i])
+			}
+			msg := s.invokeTool(ctx, calls[i])
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
+			messages = append(messages, msg)
+			i++
+			continue
+		}
+		end := i + 1
+		for end < len(calls) && readOnly[calls[end].Name] {
+			end++
+		}
+		batch := calls[i:end]
+		for _, call := range batch {
 			if s.OnToolCall != nil {
 				s.OnToolCall(call)
 			}
-			result := ""
-			if s.RunTool == nil {
-				result = "error: no tool executor configured"
-			} else {
-				out, err := s.RunTool(ctx, call)
-				result = out
-				if err != nil {
-					result = "error: " + err.Error()
-				}
+		}
+		if len(batch) == 1 {
+			msg := s.invokeTool(ctx, batch[0])
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
-			s.History = append(s.History, agent.Message{Role: agent.RoleTool, Content: result, ToolCallID: call.ID})
+			messages = append(messages, msg)
+		} else {
+			batchMsgs := make([]agent.Message, len(batch))
+			sem := make(chan struct{}, maxParallelToolCalls)
+			var wg sync.WaitGroup
+			for idx, call := range batch {
+				wg.Add(1)
+				go func(idx int, call agent.ToolCall) {
+					defer wg.Done()
+					select {
+					case sem <- struct{}{}:
+						defer func() { <-sem }()
+					case <-ctx.Done():
+						batchMsgs[idx] = agent.Message{
+							Role:       agent.RoleTool,
+							Content:    "error: " + ctx.Err().Error(),
+							ToolCallID: call.ID,
+						}
+						return
+					}
+					if ctx.Err() != nil {
+						batchMsgs[idx] = agent.Message{
+							Role:       agent.RoleTool,
+							Content:    "error: " + ctx.Err().Error(),
+							ToolCallID: call.ID,
+						}
+						return
+					}
+					batchMsgs[idx] = s.invokeTool(ctx, call)
+				}(idx, call)
+			}
+			wg.Wait()
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			messages = append(messages, batchMsgs...)
+		}
+		i = end
+	}
+	return messages, nil
+}
+
+func (s *Session) invokeTool(ctx context.Context, call agent.ToolCall) agent.Message {
+	result := ""
+	if s.RunTool == nil {
+		result = "error: no tool executor configured"
+	} else {
+		out, err := s.RunTool(ctx, call)
+		result = out
+		if err != nil {
+			result = "error: " + err.Error()
 		}
 	}
-	return nil, fmt.Errorf("agent: tool rounds exceeded %d", maxToolRounds)
+	return agent.Message{Role: agent.RoleTool, Content: result, ToolCallID: call.ID}
 }
 
 func (s *Session) finalRequest() agent.Request {

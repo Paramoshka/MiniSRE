@@ -68,11 +68,12 @@ archives use stable filenames so the installer can select one by architecture.
 - `internal/agent` - DeepSeek client: Chat, ChatStream (iterator), tool calls, its own
   types, the SDK does not leak outside;
 - `internal/cli` - REPL, one-shot, streaming console output;
-- `internal/session` - shared history and agent loop (up to 5 tool call rounds, then a final answer without tools);
+- `internal/session` - shared history and agent loop (up to 5 tool call rounds with bounded parallel read-only execution, then a final answer without tools);
 - `internal/tools` - probes and their JSON schemas for the model;
-  `load.go`, `vmstat.go`, `disk.go`, `memory.go`, `processes.go`, `service.go`,
-  `containers.go`, `sessions.go`, `logins.go`, `directories.go`, `files.go`,
-  `network.go`, `connectivity.go`, `throughput.go` and `tls.go` contain the
+  `host_info.go`, `load.go`, `vmstat.go`, `disk.go`, `mounts.go`, `memory.go`,
+  `processes.go`, `process_inspect.go`, `service.go`, `containers.go`,
+  `sessions.go`, `logins.go`, `directories.go`, `files.go`, `network.go`,
+  `network_activity.go`, `connectivity.go`, `throughput.go` and `tls.go` contain the
   individual probes; `pipeline.go` and
   `pipeline_spec.go` implement the filter pipeline;
 - `internal/config`, `internal/remote` - YAML hosts and local/SSH command execution;

@@ -8,11 +8,12 @@ and explains what it found.
 
 ## What it can check
 
-- Load, disk space and processes using the most memory or CPU, including a one-second interval CPU sample.
+- Host baseline: logical CPU count, uptime/boot time, OS/kernel, UTC clock and NTP synchronization.
+- Load, disk space and processes using the most memory or CPU, including a one-second interval CPU sample and per-PID process inspection (state, cgroup, limits, OOM score, `wchan`).
 - Current CPU, memory, swap and I/O activity with a short vmstat sample.
 - Memory, swap, PSI pressure stalls and OOM/reclaim counters.
-- Filesystem space and inode usage, largest subdirectories, and short per-device I/O latency/queue samples.
-- Systemd services, failed units, Docker containers and their recent logs.
+- Filesystem space and inode usage, mounted filesystems (`rw`/`ro` options), largest subdirectories, and short per-device I/O latency/queue samples.
+- Systemd units (`.service`, `.socket`, `.timer`, `.mount`, etc.), failed units, Docker containers, one-shot container resource usage (`docker stats`), and recent logs.
 - Active login sessions, recent logins and SSH authentication events, with wtmp/wtmpdb detection and a journal-only fallback.
 - Kernel and journal errors by severity, including the previous boot.
 - Config files and directories: selected lines, matching text, or directory contents with types, sizes and symlink targets.

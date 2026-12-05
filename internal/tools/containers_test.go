@@ -13,6 +13,9 @@ import (
 const containerRows = "abc123\tweb-1\tnginx:latest\trunning\tUp 2 hours (healthy)\t0.0.0.0:80->80/tcp\n" +
 	"def456\tdb-1\tpostgres:16\texited\tExited (1) 3 hours ago\t5432/tcp\n"
 
+const containerStatsRows = "abc123\tweb-1\t12.50%\t256MiB / 512MiB\t50.00%\t1.2MB / 3.4MB\t8.0MB / 0B\t14\n" +
+	"def456\tworker-1\t105.20%\t510MiB / 512MiB\t99.61%\t500kB / 100kB\t0B / 12MB\t42\n"
+
 func TestListContainers(t *testing.T) {
 	call := Registry(&remote.Runner{})["list_containers"]
 	for _, tc := range []struct {
@@ -96,5 +99,65 @@ func TestListContainersRejectsArgumentsBeforeExecution(t *testing.T) {
 	}
 	if _, err := os.Stat(argsFile); !os.IsNotExist(err) {
 		t.Fatal("docker ran before argument validation")
+	}
+}
+
+func TestContainerStats(t *testing.T) {
+	call := Registry(&remote.Runner{})["get_container_stats"]
+	if call == nil {
+		t.Fatal("get_container_stats missing from registry")
+	}
+
+	argsFile := fakeCommand(t, "docker", containerStatsRows, "", "0")
+	out, err := call(context.Background(), json.RawMessage(`{"limit":1}`))
+	if err != nil {
+		t.Fatalf("get_container_stats: %v", err)
+	}
+	if !strings.Contains(out, "Docker container resource usage on local") || !strings.Contains(out, "web-1") || strings.Contains(out, "worker-1") || !strings.Contains(out, "additional running containers may be omitted") {
+		t.Fatalf("unexpected container stats output:\n%s", out)
+	}
+	args, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantArgs := "stats\n--no-stream\n--format\n" + containerStatsFormat + "\n"
+	if string(args) != wantArgs {
+		t.Fatalf("docker stats arguments = %q, want %q", args, wantArgs)
+	}
+
+	argsFile = fakeCommand(t, "docker", containerStatsRows, "", "0")
+	if _, err := call(context.Background(), json.RawMessage(`{"container":"web-1"}`)); err != nil {
+		t.Fatalf("get_container_stats(container): %v", err)
+	}
+	args, err = os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(string(args), "--\nweb-1\n") {
+		t.Fatalf("docker stats container argument = %q", args)
+	}
+
+	fakeCommand(t, "docker", "", "", "0")
+	out, err = call(context.Background(), json.RawMessage(`{}`))
+	if err != nil || out != "No running containers found." {
+		t.Fatalf("empty container stats = %q, %v", out, err)
+	}
+
+	argsFile = fakeCommand(t, "docker", "", "", "0")
+	for _, raw := range []string{
+		`{"limit":0}`, `{"limit":501}`, `{"container":"-a"}`, `{"container":"web*"}`,
+		`{"container":"a; id"}`, `{"service":"web"}`, `null`, `{bad`,
+	} {
+		if _, err := call(context.Background(), json.RawMessage(raw)); err == nil {
+			t.Fatalf("invalid arguments accepted: %s", raw)
+		}
+	}
+	if _, err := os.Stat(argsFile); !os.IsNotExist(err) {
+		t.Fatal("docker ran before argument validation")
+	}
+
+	fakeCommand(t, "docker", strings.Repeat("x", 70000), "", "0")
+	if _, err := call(context.Background(), json.RawMessage(`{}`)); err == nil {
+		t.Fatal("truncated docker stats output accepted")
 	}
 }

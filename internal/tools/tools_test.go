@@ -151,7 +151,11 @@ func TestRegistryRejectsForeignArguments(t *testing.T) {
 		name, raw string
 	}{
 		{"get_load_average", `{"count":5}`},
+		{"get_host_info", `{"path":"/"}`},
 		{"get_memory", `{"path":"/"}`},
+		{"get_mounts", `{"path":"/"}`},
+		{"get_container_stats", `{"running_only":true}`},
+		{"inspect_process", `{"pid":1,"pattern":"worker"}`},
 		{"list_hosts", `{"path":"/"}`},
 		{"run_pipeline", `{"source":{"tool":"get_load_average"},"bogus":true}`},
 		{"lab_inspect", `{"host_id":"local","topo_yaml":"name: demo"}`},
