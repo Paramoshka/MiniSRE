@@ -38,7 +38,11 @@ func assertProcRejected(t *testing.T, tools *Tools, host, path string) {
 		t.Fatalf("search accepted %s: %v", path, err)
 	}
 	for _, name := range []string{"read_file", "search_file"} {
-		if _, err := tools.sourceStage(context.Background(), name, args); err == nil || !strings.Contains(err.Error(), "sensitive process files") {
+		def, ok := findDefinition(name)
+		if !ok || def.Pipeline == nil {
+			t.Fatalf("%s must be a pipeline source", name)
+		}
+		if _, err := def.Pipeline.Stage(context.Background(), tools, args); err == nil || !strings.Contains(err.Error(), "sensitive process files") {
 			t.Fatalf("pipeline %s accepted %s: %v", name, path, err)
 		}
 	}

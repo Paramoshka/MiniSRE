@@ -21,24 +21,9 @@ func pipelineSpec(sources []Definition) Spec {
 		if source.Pipeline == nil {
 			continue
 		}
-		var schema map[string]any
-		if err := json.Unmarshal(source.Parameters, &schema); err != nil {
+		schema, err := pipelineSchema(source.Parameters, source.Pipeline)
+		if err != nil {
 			panic(err)
-		}
-		properties := schema["properties"].(map[string]any)
-		delete(properties, "host_id")
-		if source.Name == "get_top_processes" {
-			properties["sort_by"] = map[string]any{
-				"type":        "string",
-				"enum":        []string{"memory", "cpu"},
-				"description": "Sort by RSS or lifetime-average CPU; interval sampling is not available in pipelines.",
-			}
-		}
-		if source.Name == "curl_http" {
-			properties["download"] = map[string]any{"type": "boolean", "enum": []bool{false}, "description": "Use the pipeline stdout=file mode to save the body."}
-		}
-		if source.Name == "list_user_sessions" {
-			delete(properties, "session_id")
 		}
 		variants = append(variants, map[string]any{
 			"type": "object", "additionalProperties": false,

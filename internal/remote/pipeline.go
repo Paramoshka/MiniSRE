@@ -18,16 +18,28 @@ const ArtifactLimit = 10 * 1024 * 1024
 
 // Commands are prepared by tools, never decoded directly from model arguments.
 type Command struct {
-	Program      string
-	Args         []string
-	HTTPMetadata bool
+	Program string
+	Args    []string
+	// Capture appends generic flag/path arguments that write named pipeline
+	// artifacts. The pipeline exposes only a preview of each artifact.
+	Capture []CaptureArg
+}
+
+// CaptureArg binds a runtime artifact path into one command option. The command
+// receives Flag followed by Prefix + artifact path + Suffix as a single value.
+type CaptureArg struct {
+	Flag         string
+	Name         string
+	Prefix       string
+	Suffix       string
+	PreviewLimit int
 }
 
 type Stage struct {
 	Commands  []Command // A source may contain multiple sequential commands.
 	Pipe      []Command // Commands joined by shell pipes; mutually exclusive with Commands.
 	Drain     bool      // Keep consuming stdin after a limiting filter finishes.
-	HeadLines int       // Preserve the top-process source's row limit.
+	LineLimit int       // Cap stage output to N lines while draining the rest.
 }
 
 type Pipeline struct {
@@ -44,7 +56,67 @@ type PipelineResult struct {
 	StdoutBytes, StderrBytes         int64
 	StdoutTruncated, StderrTruncated bool
 	Complete, Limited                bool
-	HTTPHeaders, HTTPMetadata        string
+	Artifacts                        map[string]string
+}
+
+const (
+	stdoutPreviewLimit   = 32 * 1024
+	stderrPreviewLimit   = 16 * 1024
+	pipelinePreviewLimit = 60 * 1024
+)
+
+type artifactSpec struct {
+	name         string
+	previewLimit int
+}
+
+func validArtifactName(name string) bool {
+	if len(name) == 0 || len(name) > 32 || name[0] < 'a' || name[0] > 'z' {
+		return false
+	}
+	for _, ch := range name[1:] {
+		if (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '_' && ch != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func validateCaptureArg(arg CaptureArg) error {
+	if arg.Flag == "" || strings.ContainsRune(arg.Flag, 0) || strings.ContainsRune(arg.Prefix, 0) || strings.ContainsRune(arg.Suffix, 0) {
+		return errors.New("pipeline: invalid capture argument")
+	}
+	if !validArtifactName(arg.Name) || arg.PreviewLimit <= 0 {
+		return errors.New("pipeline: invalid artifact name or preview limit")
+	}
+	return nil
+}
+
+func pipelineArtifacts(plan Pipeline) ([]artifactSpec, error) {
+	seen := make(map[string]bool)
+	var artifacts []artifactSpec
+	totalPreview := 0
+	for _, stage := range plan.Stages {
+		for _, commands := range [][]Command{stage.Commands, stage.Pipe} {
+			for _, cmd := range commands {
+				for _, capture := range cmd.Capture {
+					if err := validateCaptureArg(capture); err != nil {
+						return nil, err
+					}
+					if seen[capture.Name] {
+						return nil, errors.New("pipeline: duplicate artifact name")
+					}
+					seen[capture.Name] = true
+					totalPreview += capture.PreviewLimit
+					artifacts = append(artifacts, artifactSpec{name: capture.Name, previewLimit: capture.PreviewLimit})
+				}
+			}
+		}
+	}
+	if stdoutPreviewLimit+stderrPreviewLimit+totalPreview > pipelinePreviewLimit {
+		return nil, errors.New("pipeline: preview budget exceeded")
+	}
+	return artifacts, nil
 }
 
 func (r *Runner) RunPipeline(ctx context.Context, hostID string, plan Pipeline) (PipelineResult, error) {
@@ -89,6 +161,10 @@ func pipelineScript(plan Pipeline) (string, error) {
 	if len(plan.Stages) < 1 || len(plan.Stages) > 5 {
 		return "", errors.New("pipeline: expected 1..5 stages")
 	}
+	artifacts, err := pipelineArtifacts(plan)
+	if err != nil {
+		return "", err
+	}
 	if plan.Stdout == "" {
 		plan.Stdout = "inline"
 	}
@@ -129,6 +205,22 @@ func pipelineScript(plan Pipeline) (string, error) {
 	if plan.Stderr == "discard" || plan.Stderr == "merge" {
 		stderrRedirect = "/dev/null"
 	}
+	artifactSetup, artifactFinalize, artifactHeads := "", "artifact_sizes=()\n", ""
+	var artifactPaths []string
+	if len(artifacts) > 0 {
+		artifactSetup += "mkdir \"$dir/artifacts\" || exit 125\n"
+	}
+	for i, artifact := range artifacts {
+		pathExpr := `"$dir/artifacts/"` + shellQuote(artifact.name)
+		artifactPaths = append(artifactPaths, pathExpr)
+		artifactSetup += ": > " + pathExpr + " || exit 125\n"
+		sizeVar := fmt.Sprintf("artifact_%d_size", i)
+		artifactFinalize += fmt.Sprintf("%s=$(stat -c %%s -- %s) || exit 125\n", sizeVar, pathExpr)
+		artifactFinalize += fmt.Sprintf("(( %s > %d )) && %s=%d\n", sizeVar, artifact.previewLimit, sizeVar, artifact.previewLimit)
+		artifactFinalize += fmt.Sprintf("artifact_sizes+=(\"$%s\")\n", sizeVar)
+		artifactHeads += fmt.Sprintf("head -c \"$%s\" -- %s\n", sizeVar, pathExpr)
+	}
+	artifactFinalize += "artifact_sizes_line=\"${artifact_sizes[*]}\"\n"
 	cleanup := ""
 	if plan.Stdout != "file" {
 		cleanup += "rm -f -- \"$stdout_file\" || cleanup_code=125\n"
@@ -136,7 +228,14 @@ func pipelineScript(plan Pipeline) (string, error) {
 	if plan.Stderr != "file" {
 		cleanup += "rm -f -- \"$stderr_file\" || cleanup_code=125\n"
 	}
-	cleanup += "rm -f -- \"$dir/codes\" \"$dir/headers\" \"$dir/http\" || cleanup_code=125\n"
+	cleanup += "rm -f -- \"$dir/codes\""
+	for _, pathExpr := range artifactPaths {
+		cleanup += " " + pathExpr
+	}
+	cleanup += " || cleanup_code=125\n"
+	if len(artifactPaths) > 0 {
+		cleanup += "rmdir -- \"$dir/artifacts\" || cleanup_code=125\n"
+	}
 	if plan.Stdout != "file" && plan.Stderr != "file" {
 		cleanup += "rmdir -- \"$dir/data\" \"$dir\" || cleanup_code=125\n"
 	}
@@ -146,9 +245,12 @@ func pipelineScript(plan Pipeline) (string, error) {
 	script := strings.NewReplacer(
 		"{{STDOUT_TARGET}}", stdoutTarget,
 		"{{CLEANUP}}", cleanup,
+		"{{ARTIFACT_SETUP}}", artifactSetup,
+		"{{ARTIFACT_FINALIZE}}", artifactFinalize,
+		"{{ARTIFACT_HEADS}}", artifactHeads,
 		"{{FILENAME}}", shellQuote(filename),
 		"{{PIPELINE}}", pipeline,
-		"{{PREVIEWS}}", modePreviewScript("out", plan.Stdout, 32768)+modePreviewScript("err", plan.Stderr, 16384),
+		"{{PREVIEWS}}", modePreviewScript("out", plan.Stdout, stdoutPreviewLimit)+modePreviewScript("err", plan.Stderr, stderrPreviewLimit),
 	).Replace(pipelineShell)
 	return script, nil
 }
@@ -191,8 +293,8 @@ func stageScript(stage Stage, mergeStderr bool) (string, error) {
 		}
 		body = "( " + strings.Join(commands, "; ") + " )"
 	}
-	if stage.HeadLines > 0 {
-		body = fmt.Sprintf(`( %s | { head -n %d; cat >/dev/null; }; codes=("${PIPESTATUS[@]}"); exit "${codes[0]}" )`, body, stage.HeadLines)
+	if stage.LineLimit > 0 {
+		body = fmt.Sprintf(`( %s | { head -n %d; cat >/dev/null; }; codes=("${PIPESTATUS[@]}"); exit "${codes[0]}" )`, body, stage.LineLimit)
 	}
 	if stage.Drain {
 		body = fmt.Sprintf(`( %s; code=$?; cat >/dev/null; exit "$code" )`, body)
@@ -214,10 +316,25 @@ func commandString(cmd Command) (string, error) {
 		}
 		command += " " + shellQuote(arg)
 	}
-	if cmd.HTTPMetadata {
-		command += ` --dump-header "$dir/headers" --write-out "%output{$dir/http}%{http_code}\n%{remote_ip}\n%{time_total}\n%{url_effective}\n"`
+	for _, capture := range cmd.Capture {
+		if err := validateCaptureArg(capture); err != nil {
+			return "", err
+		}
+		command += " " + shellQuote(capture.Flag) + " " + captureValueWord(capture)
 	}
 	return command, nil
+}
+
+func captureValueWord(capture CaptureArg) string {
+	var word strings.Builder
+	if capture.Prefix != "" {
+		word.WriteString(shellQuote(capture.Prefix))
+	}
+	word.WriteString(`"$dir/artifacts/"` + shellQuote(capture.Name))
+	if capture.Suffix != "" {
+		word.WriteString(shellQuote(capture.Suffix))
+	}
+	return word.String()
 }
 
 func modePreviewScript(prefix, mode string, limit int) string {
@@ -229,8 +346,9 @@ func modePreviewScript(prefix, mode string, limit int) string {
 
 func parsePipelineOutput(raw string, plan Pipeline) (PipelineResult, error) {
 	var result PipelineResult
-	// Header: magic, directory, filename, stage codes, six byte counts; then payload.
-	const headerLines = 10
+	// Header: magic, directory, filename, stage codes, four stream sizes,
+	// artifact preview sizes; then the concatenated payload.
+	const headerLines = 9
 	fields := strings.SplitN(raw, "\n", headerLines+1)
 	if len(fields) < 4 || fields[0] != "MINISRE_PIPELINE_V1" || !strings.HasPrefix(fields[1], "/tmp/mini-sre-") {
 		return result, errors.New("pipeline: malformed report")
@@ -257,7 +375,7 @@ func parsePipelineOutput(raw string, plan Pipeline) (PipelineResult, error) {
 	if len(result.Codes) != len(plan.Stages) {
 		return result, errors.New("pipeline: missing stage status")
 	}
-	var sizes [6]int64
+	var sizes [4]int64
 	for i := range sizes {
 		n, err := strconv.ParseInt(fields[i+4], 10, 64)
 		if err != nil || n < 0 || n > ArtifactLimit {
@@ -265,17 +383,37 @@ func parsePipelineOutput(raw string, plan Pipeline) (PipelineResult, error) {
 		}
 		sizes[i] = n
 	}
+	artifacts, err := pipelineArtifacts(plan)
+	if err != nil {
+		return result, err
+	}
+	previewFields := strings.Fields(fields[8])
+	if len(previewFields) != len(artifacts) {
+		return result, errors.New("pipeline: missing artifact preview size")
+	}
+	artifactPreviews := make([]int64, len(artifacts))
+	var previewTotal int64
+	for i, text := range previewFields {
+		n, err := strconv.ParseInt(text, 10, 64)
+		if err != nil || n < 0 || n > int64(artifacts[i].previewLimit) {
+			return result, errors.New("pipeline: invalid artifact preview size")
+		}
+		artifactPreviews[i] = n
+		previewTotal += n
+	}
 	stdoutBytes, stderrBytes := sizes[0], sizes[1]
 	stdoutPreview, stderrPreview := sizes[2], sizes[3]
-	headersPreview, metadataPreview := sizes[4], sizes[5]
 	data := fields[headerLines]
-	if stdoutPreview+stderrPreview+headersPreview+metadataPreview != int64(len(data)) {
+	if stdoutPreview+stderrPreview+previewTotal != int64(len(data)) {
 		return result, errors.New("pipeline: incomplete payload")
 	}
 	result.StdoutBytes, result.StderrBytes = stdoutBytes, stderrBytes
 	result.Stdout, data = data[:stdoutPreview], data[stdoutPreview:]
 	result.Stderr, data = data[:stderrPreview], data[stderrPreview:]
-	result.HTTPHeaders, result.HTTPMetadata = data[:headersPreview], data[headersPreview:]
+	result.Artifacts = make(map[string]string, len(artifacts))
+	for i, artifact := range artifacts {
+		result.Artifacts[artifact.name], data = data[:artifactPreviews[i]], data[artifactPreviews[i]:]
+	}
 	result.StdoutTruncated = plan.Stdout == "inline" && stdoutBytes > stdoutPreview
 	result.StderrTruncated = plan.Stderr == "inline" && stderrBytes > stderrPreview
 	result.Complete = true

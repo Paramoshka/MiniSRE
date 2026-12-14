@@ -3,7 +3,6 @@ package tools
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -28,37 +27,6 @@ type Definition struct {
 }
 
 type RunFunc func(ctx context.Context, t *Tools, args json.RawMessage) (string, error)
-
-// PipelineSource describes how a tool maps to a pipeline source stage.
-type PipelineSource struct {
-	Stage  func(ctx context.Context, t *Tools, args toolArgs) (remote.Stage, error)
-	ExitOK func(code int) bool // nil means only exit code 0 is successful
-}
-
-func pipelineCommand(build func(toolArgs) (remote.Command, error)) *PipelineSource {
-	return &PipelineSource{Stage: func(_ context.Context, _ *Tools, args toolArgs) (remote.Stage, error) {
-		cmd, err := build(args)
-		if err != nil {
-			return remote.Stage{}, err
-		}
-		return remote.Stage{Commands: []remote.Command{cmd}}, nil
-	}}
-}
-
-func pipelineStatic(build func() remote.Command) *PipelineSource {
-	return pipelineCommand(func(toolArgs) (remote.Command, error) { return build(), nil })
-}
-
-func pipelineStage(fn func(ctx context.Context, t *Tools, args toolArgs) (remote.Stage, error)) *PipelineSource {
-	return &PipelineSource{Stage: fn}
-}
-
-func pipelineExit(source *PipelineSource, ok func(code int) bool) *PipelineSource {
-	source.ExitOK = ok
-	return source
-}
-
-var diagnosticExit = func(code int) bool { return code == 1 }
 
 func (d Definition) spec() Spec {
 	return Spec{Name: d.Name, Description: d.Description, Parameters: d.Parameters, Mutating: d.Mutating}
@@ -165,16 +133,7 @@ func baseDefinitions() []Definition {
 			Run: standard(func(ctx context.Context, t *Tools, args toolArgs) (string, error) {
 				return t.TopProcesses(ctx, args)
 			}),
-			Pipeline: pipelineStage(func(_ context.Context, _ *Tools, args toolArgs) (remote.Stage, error) {
-				if args.SortBy == "cpu_interval" {
-					return remote.Stage{}, errors.New("tools: cpu_interval is not supported as a pipeline source")
-				}
-				cmd, _, limit, err := processCommand(args)
-				if err != nil {
-					return remote.Stage{}, err
-				}
-				return remote.Stage{Commands: []remote.Command{cmd}, HeadLines: limit + 1}, nil
-			}),
+			Pipeline: topProcessesPipelineSource(),
 		},
 		{
 			Name:        "search_processes",
@@ -189,7 +148,7 @@ func baseDefinitions() []Definition {
 					if err != nil {
 						return remote.Stage{}, err
 					}
-					return remote.Stage{Commands: []remote.Command{cmd}, HeadLines: limit}, nil
+					return remote.Stage{Commands: []remote.Command{cmd}, LineLimit: limit}, nil
 				},
 				ExitOK: diagnosticExit,
 			},
@@ -235,7 +194,7 @@ func baseDefinitions() []Definition {
 				if err != nil {
 					return remote.Stage{}, err
 				}
-				return remote.Stage{Commands: []remote.Command{cmd}, HeadLines: limit}, nil
+				return remote.Stage{Commands: []remote.Command{cmd}, LineLimit: limit}, nil
 			}),
 		},
 		containerStatsDefinition(),
@@ -246,12 +205,7 @@ func baseDefinitions() []Definition {
 			Run: standard(func(ctx context.Context, t *Tools, args toolArgs) (string, error) {
 				return t.UserSessions(ctx, args)
 			}),
-			Pipeline: pipelineStage(func(_ context.Context, _ *Tools, args toolArgs) (remote.Stage, error) {
-				if args.SessionID != "" {
-					return remote.Stage{}, errors.New("tools: session_id is not supported as a pipeline source")
-				}
-				return remote.Stage{Commands: sessionsCommands()}, nil
-			}),
+			Pipeline: userSessionsPipelineSource(),
 		},
 		{
 			Name:        "get_login_history",
@@ -425,19 +379,7 @@ func baseDefinitions() []Definition {
 			Run: standard(func(ctx context.Context, t *Tools, args toolArgs) (string, error) {
 				return t.CurlHTTP(ctx, args)
 			}),
-			Pipeline: pipelineStage(func(ctx context.Context, t *Tools, args toolArgs) (remote.Stage, error) {
-				if args.Download {
-					return remote.Stage{}, errors.New("tools: pipeline source cannot use download; use stdout=file instead")
-				}
-				cmd, _, err := curlCommand(args)
-				if err != nil {
-					return remote.Stage{}, err
-				}
-				if err := t.checkCurlVersion(ctx, args.HostID); err != nil {
-					return remote.Stage{}, err
-				}
-				return remote.Stage{Commands: []remote.Command{cmd}}, nil
-			}),
+			Pipeline: curlPipelineSource(),
 		},
 	}
 }

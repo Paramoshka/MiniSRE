@@ -66,90 +66,51 @@ func (t *Tools) Pipeline(ctx context.Context, raw json.RawMessage) (string, erro
 		}
 		plan.Stages = append(plan.Stages, stage)
 	}
-	sourceArgs, err := pipelineSourceArgs(args.Source.Tool, args.Source.Args)
+	def, ok := findDefinition(args.Source.Tool)
+	if !ok {
+		return "", errors.New("tools: unknown pipeline source")
+	}
+	if def.Pipeline == nil {
+		return "", errors.New("tools: invalid pipeline source")
+	}
+	sourceArgs, err := def.pipelineArgs(args.Source.Args)
 	if err != nil {
 		return "", err
 	}
 	sourceArgs.HostID = args.HostID
-	source, err := t.sourceStage(ctx, args.Source.Tool, sourceArgs)
+	source, err := def.Pipeline.Stage(ctx, t, sourceArgs)
 	if err != nil {
 		return "", err
 	}
 	plan.Stages = append([]remote.Stage{source}, plan.Stages...)
 	result, err := t.Runner.RunPipeline(ctx, args.HostID, plan)
-	if args.Source.Tool == "curl_http" && len(result.Codes) > 0 && result.Codes[0] == 63 {
-		result.Limited = true
+	prefix := ""
+	if def.Pipeline.AdjustResult != nil {
+		prefix = def.Pipeline.AdjustResult(sourceArgs, &result)
 	}
-	out := pipelineOutput(args.HostID, args.Source.Tool, args.Filters, result)
-	if args.Source.Tool == "curl_http" && sourceArgs.Insecure {
-		out = "TLS certificate verification disabled (insecure=true).\n" + out
+	out := pipelineOutput(args.HostID, args.Source.Tool, def.Pipeline, args.Filters, result)
+	if prefix != "" {
+		out = prefix + out
 	}
 	if err != nil {
 		return "", fmt.Errorf("%w\n%s", err, out)
 	}
 	for i, code := range result.Codes {
-		if !pipelineStageSucceeded(args.Source.Tool, args.Filters, i, code) {
+		if !pipelineStageSucceeded(def.Pipeline, args.Filters, i, code) {
 			return "", fmt.Errorf("tools: pipeline stage %d failed with exit code %d\n%s", i, code, out)
 		}
 	}
 	return out, nil
 }
 
-func pipelineStageSucceeded(source string, filters []pipelineFilter, index, code int) bool {
+func pipelineStageSucceeded(source *PipelineSource, filters []pipelineFilter, index, code int) bool {
 	if code == 0 {
 		return true
 	}
 	if index == 0 {
-		for _, def := range definitions() {
-			if def.Name == source && def.Pipeline != nil && def.Pipeline.ExitOK != nil {
-				return def.Pipeline.ExitOK(code)
-			}
-		}
-		return false
+		return source != nil && source.ExitOK != nil && source.ExitOK(code)
 	}
 	return code == 1 && filters[index-1].Type == "grep"
-}
-
-func pipelineSourceArgs(name string, raw json.RawMessage) (toolArgs, error) {
-	var args toolArgs
-	for _, def := range definitions() {
-		if def.Name != name {
-			continue
-		}
-		if def.Pipeline == nil {
-			return args, errors.New("tools: invalid pipeline source")
-		}
-		properties, err := schemaProperties(def.Parameters)
-		if err != nil {
-			return args, err
-		}
-		var fields map[string]json.RawMessage
-		if len(raw) != 0 {
-			if err := decodeObject(raw, &fields); err != nil {
-				return args, err
-			}
-		}
-		for key := range fields {
-			if _, ok := properties[key]; !ok || key == "host_id" {
-				return args, errors.New("tools: invalid source argument; host_id belongs to the pipeline")
-			}
-		}
-		return decodeArgs(raw)
-	}
-	return args, errors.New("tools: unknown pipeline source")
-}
-
-func (t *Tools) sourceStage(ctx context.Context, name string, args toolArgs) (remote.Stage, error) {
-	for _, def := range definitions() {
-		if def.Name != name {
-			continue
-		}
-		if def.Pipeline == nil {
-			return remote.Stage{}, errors.New("tools: unsupported pipeline source")
-		}
-		return def.Pipeline.Stage(ctx, t, args)
-	}
-	return remote.Stage{}, errors.New("tools: unsupported pipeline source")
 }
 
 func filterStage(filter pipelineFilter) (remote.Stage, error) {
@@ -225,30 +186,21 @@ func filterStage(filter pipelineFilter) (remote.Stage, error) {
 	return remote.Stage{Commands: []remote.Command{cmd}, Drain: true}, nil
 }
 
-func pipelineOutput(host, source string, filters []pipelineFilter, result remote.PipelineResult) string {
+func pipelineOutput(host, sourceName string, source *PipelineSource, filters []pipelineFilter, result remote.PipelineResult) string {
 	if host == "" {
 		host = "local"
 	}
 	var out strings.Builder
 	fmt.Fprintf(&out, "host=%s execution_complete=%t limited=%t\n", host, result.Complete, result.Limited)
 	for i, code := range result.Codes {
-		name := source
+		name := sourceName
 		if i > 0 {
 			name = filters[i-1].Type
 		}
 		fmt.Fprintf(&out, "stage[%d]=%s exit_code=%d\n", i, name, code)
 	}
-	if result.HTTPMetadata != "" {
-		fmt.Fprintf(&out, "HTTP metadata (status, server IP, seconds, effective URL):\n%s", result.HTTPMetadata)
-	}
-	if result.HTTPHeaders != "" {
-		fmt.Fprintf(&out, "HTTP headers:\n%s", result.HTTPHeaders)
-	}
-	if len(result.HTTPMetadata) >= 4096 {
-		out.WriteString("\n[HTTP metadata preview limited to 4096 bytes]\n")
-	}
-	if len(result.HTTPHeaders) >= 8192 {
-		out.WriteString("\n[HTTP headers preview limited to 8192 bytes]\n")
+	if source != nil && source.ResultDetails != nil {
+		out.WriteString(source.ResultDetails(result))
 	}
 	partial := !result.Complete || result.Limited
 	for i, code := range result.Codes {

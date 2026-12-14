@@ -51,7 +51,7 @@ func TestLabHelperTransportAndValidation(t *testing.T) {
 		t.Fatal("disabled lab host accepted")
 	}
 	for _, name := range []string{"lab_deploy", "lab_inspect", "lab_run", "lab_destroy"} {
-		if _, err := pipelineSourceArgs(name, json.RawMessage(`{}`)); err == nil {
+		if def, ok := findDefinition(name); !ok || def.Pipeline != nil {
 			t.Fatal("lab accepted as pipeline source")
 		}
 	}

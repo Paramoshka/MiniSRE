@@ -26,6 +26,20 @@ func sessionStatusCommand(id string) remote.Command {
 	return remote.Command{Program: "loginctl", Args: []string{"session-status", id, "--no-pager"}}
 }
 
+func userSessionsPipelineSource() *PipelineSource {
+	return &PipelineSource{
+		Schema: func(schema map[string]any) {
+			delete(schema["properties"].(map[string]any), "session_id")
+		},
+		Stage: func(_ context.Context, _ *Tools, args toolArgs) (remote.Stage, error) {
+			if args.SessionID != "" {
+				return remote.Stage{}, errors.New("tools: session_id is not supported as a pipeline source")
+			}
+			return remote.Stage{Commands: sessionsCommands()}, nil
+		},
+	}
+}
+
 // UserSessions reports active login sessions, or one session's details when
 // session_id is set. Unavailable sources are reported as limitations.
 func (t *Tools) UserSessions(ctx context.Context, args toolArgs) (string, error) {

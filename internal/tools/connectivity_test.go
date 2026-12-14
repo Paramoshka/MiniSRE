@@ -138,12 +138,20 @@ func TestPipelineTCPSource(t *testing.T) {
 }
 
 func TestPipelineTCPStatusClassification(t *testing.T) {
+	tcp, ok := findDefinition("check_tcp_port")
+	if !ok || tcp.Pipeline == nil {
+		t.Fatal("check_tcp_port must be a pipeline source")
+	}
 	for code, want := range map[int]bool{0: true, 1: true, 124: true, 2: false, 125: false} {
-		if got := pipelineStageSucceeded("check_tcp_port", nil, 0, code); got != want {
+		if got := pipelineStageSucceeded(tcp.Pipeline, nil, 0, code); got != want {
 			t.Errorf("check_tcp_port exit %d succeeded = %t, want %t", code, got, want)
 		}
 	}
-	if pipelineStageSucceeded("ping_host", nil, 0, 124) {
+	ping, ok := findDefinition("ping_host")
+	if !ok || ping.Pipeline == nil {
+		t.Fatal("ping_host must be a pipeline source")
+	}
+	if pipelineStageSucceeded(ping.Pipeline, nil, 0, 124) {
 		t.Error("ping timeout should remain a pipeline failure")
 	}
 }

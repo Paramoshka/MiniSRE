@@ -16,6 +16,29 @@ import (
 // settings from changing the probe output.
 const topConfigHome = "/nonexistent"
 
+func topProcessesPipelineSource() *PipelineSource {
+	return &PipelineSource{
+		Schema: func(schema map[string]any) {
+			properties := schema["properties"].(map[string]any)
+			properties["sort_by"] = map[string]any{
+				"type":        "string",
+				"enum":        []string{"memory", "cpu"},
+				"description": "Sort by RSS or lifetime-average CPU; interval sampling is not available in pipelines.",
+			}
+		},
+		Stage: func(_ context.Context, _ *Tools, args toolArgs) (remote.Stage, error) {
+			if args.SortBy == "cpu_interval" {
+				return remote.Stage{}, errors.New("tools: cpu_interval is not supported as a pipeline source")
+			}
+			cmd, _, limit, err := processCommand(args)
+			if err != nil {
+				return remote.Stage{}, err
+			}
+			return remote.Stage{Commands: []remote.Command{cmd}, LineLimit: limit + 1}, nil
+		},
+	}
+}
+
 func processCommand(args toolArgs) (remote.Command, string, int, error) {
 	sortBy := args.SortBy
 	if sortBy == "" {

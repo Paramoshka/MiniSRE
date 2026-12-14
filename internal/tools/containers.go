@@ -29,7 +29,7 @@ func containerStatsDefinition() Definition {
 			if err != nil {
 				return remote.Stage{}, err
 			}
-			return remote.Stage{Commands: []remote.Command{cmd}, HeadLines: limit}, nil
+			return remote.Stage{Commands: []remote.Command{cmd}, LineLimit: limit}, nil
 		}),
 	}
 }

@@ -153,7 +153,11 @@ func TestPipelineSourcesUseExistingPreparation(t *testing.T) {
 			}
 		})
 	}
-	stage, err := (&Tools{}).sourceStage(context.Background(), "get_load_average", toolArgs{})
+	load, ok := findDefinition("get_load_average")
+	if !ok || load.Pipeline == nil {
+		t.Fatal("get_load_average must be a pipeline source")
+	}
+	stage, err := load.Pipeline.Stage(context.Background(), &Tools{}, toolArgs{})
 	if err != nil || stage.Commands[0].Program != "cat" || stage.Commands[0].Args[0] != "/proc/loadavg" {
 		t.Fatalf("load source = %+v, %v", stage, err)
 	}
@@ -234,6 +238,8 @@ func TestPipelineRejectsUnsafeInputBeforeExecution(t *testing.T) {
 		`{"source":{"tool":"get_service_logs","args":{"host_id":"web"}}}`,
 		`{"source":{"tool":"get_service_logs","args":{"destination":"127.0.0.1"}}}`,
 		`{"source":{"tool":"get_service_logs","args":{"service":"x; id"}}}`,
+		`{"source":{"tool":"list_user_sessions","args":{"session_id":"41"}}}`,
+		`{"source":{"tool":"curl_http","args":{"url":"http://example.com","download":true}}}`,
 		`{"source":{"tool":"get_service_logs"},"stdout":"/tmp/file"}`,
 		`{"source":{"tool":"get_service_logs"},"filters":[{"type":"sed","script":"w /etc/file"}]}`,
 		`{"source":{"tool":"get_service_logs"},"filters":[{"type":"grep","pattern":"x","path":"/etc/passwd"}]}`,

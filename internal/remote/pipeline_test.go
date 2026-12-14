@@ -154,6 +154,29 @@ func TestPipelineArtifactsAndLimits(t *testing.T) {
 	}
 }
 
+func TestPipelineCapturesNamedArtifacts(t *testing.T) {
+	script := `printf 'body\n'
+printf 'hdr' > "$1"
+v=$3
+v=${v#pre:}
+v=${v%:post}
+printf 'meta' > "$v"`
+	plan := Pipeline{Stdout: "inline", Stderr: "inline", Stages: []Stage{{
+		Commands: []Command{{
+			Program: "sh",
+			Args:    []string{"-c", script},
+			Capture: []CaptureArg{
+				{Flag: "--headers", Name: "headers", PreviewLimit: 2},
+				{Flag: "--metadata", Name: "metadata", Prefix: "pre:", Suffix: ":post", PreviewLimit: 32},
+			},
+		}},
+	}}}
+	result, err := (&Runner{}).RunPipeline(context.Background(), "local", plan)
+	if err != nil || !result.Complete || result.Stdout != "body\n" || result.Artifacts["headers"] != "hd" || result.Artifacts["metadata"] != "meta" {
+		t.Fatalf("artifact capture = %+v, %v", result, err)
+	}
+}
+
 func TestPipelineCancellationStopsChildren(t *testing.T) {
 	for _, host := range []string{"local", "web"} {
 		t.Run(host, func(t *testing.T) {
@@ -249,6 +272,8 @@ func TestPipelineRejectsMalformedPlans(t *testing.T) {
 		{Stages: []Stage{pipelineStage("printf", "%s", "ok")}, Filename: "../outside"},
 		{Stages: []Stage{pipelineStage("printf", "%s", "a\x00b")}},
 		{Stages: []Stage{{Commands: []Command{{Program: "printf"}}, Pipe: []Command{{Program: "cat"}}}}},
+		{Stages: []Stage{{Commands: []Command{{Program: "printf", Capture: []CaptureArg{{Flag: "--out", Name: "../bad", PreviewLimit: 1}}}}}}},
+		{Stages: []Stage{{Commands: []Command{{Program: "printf", Capture: []CaptureArg{{Flag: "--out", Name: "same", PreviewLimit: 1}, {Flag: "--out2", Name: "same", PreviewLimit: 1}}}}}}},
 	} {
 		if _, err := pipelineScript(plan); err == nil {
 			t.Fatalf("accepted %+v", plan)

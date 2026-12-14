@@ -15,6 +15,11 @@ import (
 	"mini-sre/internal/remote"
 )
 
+const (
+	curlHeadersPreviewLimit  = 8192
+	curlMetadataPreviewLimit = 4096
+)
+
 var httpHeaderName = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 
 func curlCommand(args toolArgs) (remote.Command, string, error) {
@@ -68,7 +73,71 @@ func curlCommand(args toolArgs) (remote.Command, string, error) {
 		flags = append(flags, "--header", name+": "+args.Headers[name])
 	}
 	flags = append(flags, "--url", args.URL)
-	return remote.Command{Program: "curl", Args: flags, HTTPMetadata: true}, filename, nil
+	return remote.Command{
+		Program: "curl",
+		Args:    flags,
+		Capture: []remote.CaptureArg{
+			{Flag: "--dump-header", Name: "headers", PreviewLimit: curlHeadersPreviewLimit},
+			{
+				Flag: "--write-out", Name: "metadata", Prefix: "%output{",
+				Suffix:       `}%{http_code}\n%{remote_ip}\n%{time_total}\n%{url_effective}\n`,
+				PreviewLimit: curlMetadataPreviewLimit,
+			},
+		},
+	}, filename, nil
+}
+
+func curlPipelineSource() *PipelineSource {
+	return &PipelineSource{
+		Schema: func(schema map[string]any) {
+			properties := schema["properties"].(map[string]any)
+			properties["download"] = map[string]any{
+				"type": "boolean", "enum": []bool{false},
+				"description": "Use the pipeline stdout=file mode to save the body.",
+			}
+		},
+		Stage: func(ctx context.Context, t *Tools, args toolArgs) (remote.Stage, error) {
+			if args.Download {
+				return remote.Stage{}, errors.New("tools: pipeline source cannot use download; use stdout=file instead")
+			}
+			cmd, _, err := curlCommand(args)
+			if err != nil {
+				return remote.Stage{}, err
+			}
+			if err := t.checkCurlVersion(ctx, args.HostID); err != nil {
+				return remote.Stage{}, err
+			}
+			return remote.Stage{Commands: []remote.Command{cmd}}, nil
+		},
+		AdjustResult: func(args toolArgs, result *remote.PipelineResult) string {
+			if len(result.Codes) > 0 && result.Codes[0] == 63 {
+				result.Limited = true
+			}
+			if args.Insecure {
+				return "TLS certificate verification disabled (insecure=true).\n"
+			}
+			return ""
+		},
+		ResultDetails: curlResultDetails,
+	}
+}
+
+func curlResultDetails(result remote.PipelineResult) string {
+	metadata, headers := result.Artifacts["metadata"], result.Artifacts["headers"]
+	var out strings.Builder
+	if metadata != "" {
+		fmt.Fprintf(&out, "HTTP metadata (status, server IP, seconds, effective URL):\n%s", metadata)
+	}
+	if headers != "" {
+		fmt.Fprintf(&out, "HTTP headers:\n%s", headers)
+	}
+	if len(metadata) >= curlMetadataPreviewLimit {
+		fmt.Fprintf(&out, "\n[HTTP metadata preview limited to %d bytes]\n", curlMetadataPreviewLimit)
+	}
+	if len(headers) >= curlHeadersPreviewLimit {
+		fmt.Fprintf(&out, "\n[HTTP headers preview limited to %d bytes]\n", curlHeadersPreviewLimit)
+	}
+	return out.String()
 }
 
 func (t *Tools) checkCurlVersion(ctx context.Context, host string) error {
@@ -102,20 +171,19 @@ func (t *Tools) CurlHTTP(ctx context.Context, args toolArgs) (string, error) {
 	if err := t.checkCurlVersion(ctx, args.HostID); err != nil {
 		return "", err
 	}
+	source := curlPipelineSource()
 	plan := remote.Pipeline{Stages: []remote.Stage{{Commands: []remote.Command{cmd}}}, Stdout: "inline", Stderr: "inline", Filename: filename}
 	if args.Download {
 		plan.Stdout = "file"
 	}
 	result, err := t.Runner.RunPipeline(ctx, args.HostID, plan)
-	if len(result.Codes) > 0 && result.Codes[0] == 63 {
-		result.Limited = true
-	}
+	prefix := source.AdjustResult(args, &result)
 	if strings.EqualFold(args.Method, "HEAD") {
 		result.Stdout = ""
 	}
-	out := pipelineOutput(args.HostID, "curl_http", nil, result)
-	if args.Insecure {
-		out = "TLS certificate verification disabled (insecure=true).\n" + out
+	out := pipelineOutput(args.HostID, "curl_http", source, nil, result)
+	if prefix != "" {
+		out = prefix + out
 	}
 	if err != nil {
 		return "", fmt.Errorf("%w\n%s", err, out)
@@ -123,7 +191,7 @@ func (t *Tools) CurlHTTP(ctx context.Context, args toolArgs) (string, error) {
 	if result.Codes[0] != 0 {
 		return "", fmt.Errorf("tools: curl failed with exit code %d\n%s", result.Codes[0], out)
 	}
-	if result.HTTPMetadata == "" {
+	if result.Artifacts["metadata"] == "" {
 		return "", fmt.Errorf("tools: curl returned no HTTP metadata\n%s", out)
 	}
 	return out, nil

@@ -74,8 +74,9 @@ archives use stable filenames so the installer can select one by architecture.
   `processes.go`, `process_inspect.go`, `service.go`, `containers.go`,
   `sessions.go`, `logins.go`, `directories.go`, `files.go`, `network.go`,
   `network_activity.go`, `connectivity.go`, `throughput.go` and `tls.go` contain the
-  individual probes; `pipeline.go` and
-  `pipeline_spec.go` implement the filter pipeline;
+  individual probes; `pipeline_source.go` defines each source's pipeline contract,
+  while `pipeline.go` and `pipeline_spec.go` implement the filter pipeline and
+  model schema;
 - `internal/config`, `internal/remote` - YAML hosts and local/SSH command execution;
 - `internal/telegram` - Bot API polling, authorization and chat sessions;
 - `cmd/main.go` - flags and wiring.

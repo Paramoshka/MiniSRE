@@ -4,7 +4,7 @@ umask 077
 ulimit -f 10240 || exit 125
 dir=$(mktemp -d /tmp/mini-sre-XXXXXXXXXX) || exit 125
 mkdir "$dir/data" || exit 125
-stdout_file={{STDOUT_TARGET}}
+{{ARTIFACT_SETUP}}stdout_file={{STDOUT_TARGET}}
 stderr_file="$dir/stderr.txt"
 cleanup() {
 cleanup_code=$?
@@ -12,8 +12,6 @@ cleanup_code=$?
 exit "$cleanup_code"
 }
 trap cleanup EXIT
-: > "$dir/headers"
-: > "$dir/http"
 printf 'MINISRE_PIPELINE_V1\n%s\n%s\n' "$dir" {{FILENAME}}
 # Give the worker its own process group; its pipeline children stay in that group.
 set -m
@@ -43,15 +41,8 @@ out_size=$(stat -c %s -- "$stdout_file") || exit 125
 err_size=$(stat -c %s -- "$stderr_file") || exit 125
 out_preview=0
 err_preview=0
-{{PREVIEWS}}
-headers_size=$(stat -c %s -- "$dir/headers") || exit 125
-http_size=$(stat -c %s -- "$dir/http") || exit 125
-(( headers_size > 8192 )) && headers_size=8192
-(( http_size > 4096 )) && http_size=4096
-# Stage codes and byte counts precede the concatenated stream previews.
-printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$(cat "$dir/codes")" "$out_size" "$err_size" "$out_preview" "$err_preview" "$headers_size" "$http_size"
+{{PREVIEWS}}{{ARTIFACT_FINALIZE}}# Stage codes and byte counts precede the concatenated stream previews.
+printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$(cat "$dir/codes")" "$out_size" "$err_size" "$out_preview" "$err_preview" "$artifact_sizes_line"
 head -c "$out_preview" -- "$stdout_file"
 head -c "$err_preview" -- "$stderr_file"
-head -c "$headers_size" -- "$dir/headers"
-head -c "$http_size" -- "$dir/http"
-exit 0
+{{ARTIFACT_HEADS}}exit 0
