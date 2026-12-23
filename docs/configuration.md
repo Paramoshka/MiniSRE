@@ -20,6 +20,7 @@ CLI flags, model settings, SSH credentials, enabled lab hosts and configuration 
 | `-stream` | `true` | print the answer as it is generated |
 | `-config` | empty | YAML file with SSH hosts and Telegram allowed user IDs; empty means local only |
 | `-telegram` | `false` | run the bot instead of the console; requires `-config` |
+| `-mcp` | `false` | serve [MCP over HTTP](mcp.md) for other agents; requires `-config`; can be combined with `-telegram` |
 | `-telegram-state` | XDG state directory or `~/.local/state/mini-sre/telegram.json` | JSON state file used only in Telegram mode |
 | `-telegram-tasks` | `tasks.json` beside the Telegram state file | editable scheduled tasks and execution state, Telegram mode only |
 

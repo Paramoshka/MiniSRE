@@ -69,6 +69,9 @@ archives use stable filenames so the installer can select one by architecture.
   types, the SDK does not leak outside;
 - `internal/cli` - REPL, one-shot, streaming console output;
 - `internal/session` - shared history and agent loop (up to 5 tool call rounds with bounded parallel read-only execution, then a final answer without tools);
+- `internal/investigation` - one read-only request without a person to approve changes, with recorded checks;
+  used by scheduled checks and MCP;
+- `internal/mcp` - MCP over HTTP: authentication, TLS, dialogs and progress;
 - `internal/tools` - probes and their JSON schemas for the model;
   `host_info.go`, `load.go`, `vmstat.go`, `disk.go`, `mounts.go`, `memory.go`,
   `processes.go`, `process_inspect.go`, `service.go`, `containers.go`,

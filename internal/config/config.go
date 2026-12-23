@@ -4,8 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -20,6 +23,21 @@ type Host struct {
 	JumpHost string `yaml:"jump_host"`
 }
 
+// MCP configures the HTTP endpoint for other agents. Without TLS files it serves plain HTTP.
+type MCP struct {
+	ListenAddress string   `yaml:"listen_address"`
+	AllowedHosts  []string `yaml:"allowed_hosts"`
+	BasicAuth     struct {
+		Username string `yaml:"username"`
+		Password string `yaml:"password"`
+	} `yaml:"basic_auth"`
+	TLS struct {
+		CertFile     string `yaml:"cert_file"`
+		KeyFile      string `yaml:"key_file"`
+		ClientCAFile string `yaml:"client_ca_file"`
+	} `yaml:"tls"`
+}
+
 type Config struct {
 	Language   string          `yaml:"language"`
 	KnownHosts string          `yaml:"known_hosts"`
@@ -28,6 +46,8 @@ type Config struct {
 	Telegram   struct {
 		AllowedUserIDs []int64 `yaml:"allowed_user_ids"`
 	} `yaml:"telegram"`
+
+	MCP MCP `yaml:"mcp"`
 }
 
 func Load(path string) (Config, error) {
@@ -111,7 +131,45 @@ func Load(path string) (Config, error) {
 		}
 		seenLabHosts[id] = true
 	}
+	if !reflect.ValueOf(cfg.MCP).IsZero() {
+		if err := cfg.MCP.validate(cfg.Hosts); err != nil {
+			return Config{}, err
+		}
+		for _, path := range []*string{&cfg.MCP.TLS.CertFile, &cfg.MCP.TLS.KeyFile, &cfg.MCP.TLS.ClientCAFile} {
+			if *path != "" {
+				*path = resolvePath(base, *path)
+			}
+		}
+	}
 	return cfg, nil
+}
+
+func (m MCP) validate(hosts map[string]Host) error {
+	_, port, err := net.SplitHostPort(m.ListenAddress)
+	number, portErr := strconv.Atoi(port)
+	if err != nil || portErr != nil || number < 1 || number > 65535 {
+		return errors.New("config: mcp.listen_address must be host:port, such as 127.0.0.1:8787")
+	}
+	if m.BasicAuth.Username == "" || m.BasicAuth.Password == "" || strings.Contains(m.BasicAuth.Username, ":") {
+		return errors.New("config: mcp.basic_auth requires username (without a colon) and password")
+	}
+	if len(m.AllowedHosts) == 0 {
+		return errors.New("config: mcp.allowed_hosts must list at least one host ID or local")
+	}
+	seen := make(map[string]bool)
+	for _, id := range m.AllowedHosts {
+		if _, exists := hosts[id]; (id != "local" && !exists) || seen[id] {
+			return errors.New("config: mcp.allowed_hosts must contain distinct configured host IDs or local")
+		}
+		seen[id] = true
+	}
+	if (m.TLS.CertFile == "") != (m.TLS.KeyFile == "") {
+		return errors.New("config: mcp.tls requires both cert_file and key_file")
+	}
+	if m.TLS.ClientCAFile != "" && m.TLS.CertFile == "" {
+		return errors.New("config: mcp.tls.client_ca_file requires cert_file and key_file")
+	}
+	return nil
 }
 
 func resolvePath(base, path string) string {

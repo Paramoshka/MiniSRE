@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"strconv"
 	"strings"
 
@@ -67,7 +68,36 @@ func (t *Tools) checkedPath(ctx context.Context, hostID, path string, directory 
 }
 
 func (t *Tools) checkedFilePath(ctx context.Context, hostID, path string) (string, error) {
-	return t.checkedPath(ctx, hostID, path, false)
+	resolved, err := t.checkedPath(ctx, hostID, path, false)
+	if err != nil {
+		return "", err
+	}
+	if (hostID == "" || hostID == "local") && t.isConfiguredKey(resolved) {
+		return "", errors.New("tools: private keys used by the agent are not allowed")
+	}
+	return resolved, nil
+}
+
+// isConfiguredKey reports whether a local file is one of the agent's own private
+// keys, also when it is reached through another name.
+func (t *Tools) isConfiguredKey(path string) bool {
+	file, err := os.Stat(path)
+	if err != nil {
+		return false // The command itself reports the access error.
+	}
+	keys := []string{t.Runner.Config.MCP.TLS.KeyFile}
+	for _, host := range t.Runner.Config.Hosts {
+		keys = append(keys, host.KeyFile)
+	}
+	for _, key := range keys {
+		if key == "" {
+			continue
+		}
+		if info, err := os.Stat(key); err == nil && os.SameFile(file, info) {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *Tools) checkedDirectoryPath(ctx context.Context, hostID, path string) (string, error) {

@@ -243,6 +243,13 @@ This checks every five minutes and reports every hour, with immediate incident
 notifications. See [Telegram setup](docs/telegram.md) for proxy and systemd options,
 and [scheduled checks](docs/scheduled-checks.md) for task commands and limits.
 
+## Let another agent ask
+
+MiniSRE can serve MCP over HTTP, so an agent working in a repository can ask it to
+check live servers and continue the dialog. Add the `mcp` section to `hosts.yaml`
+and start with `-mcp`, alone or together with `-telegram`. See
+[MCP for other agents](docs/mcp.md).
+
 ## Access and limits
 
 Diagnostic commands run as the local or SSH user, without `sudo`. Optional lab
@@ -255,7 +262,8 @@ in [Diagnostic tools](docs/tools.md#execution-limits-and-data-access).
 
 Logs and config files can contain secrets and are sent to the model. Configured
 SSH passwords and known runtime credentials (Telegram, DeepSeek and proxies) are
-automatically redacted; saved files contain raw data. Give the
+automatically redacted, and values that look like passwords, tokens or private keys
+are masked on a best-effort basis; saved files contain raw data. Give the
 agent access only to hosts and files you want it to inspect. Tool results are
 observations; successful ping or HTTP transport alone does not prove service health.
 
@@ -265,6 +273,7 @@ observations; successful ping or HTTP transport alone does not prove service hea
 - [Diagnostic tools](docs/tools.md) — arguments, defaults, dependencies and pipelines.
 - [Telegram](docs/telegram.md) — setup, proxy, history, delivery and systemd.
 - [Scheduled checks](docs/scheduled-checks.md) — tasks, notifications and persistence.
+- [MCP](docs/mcp.md) — HTTP endpoint for other agents, TLS, authentication and dialogs.
 - [Containerlab](docs/containerlab.md) — helper installation, lab descriptions, limits and TTL.
 - [Development](docs/development.md) — checks and package layout.
 

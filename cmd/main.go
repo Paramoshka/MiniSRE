@@ -18,6 +18,7 @@ import (
 	"mini-sre/internal/cli"
 	"mini-sre/internal/config"
 	"mini-sre/internal/dotenv"
+	"mini-sre/internal/mcp"
 	"mini-sre/internal/remote"
 	"mini-sre/internal/session"
 	"mini-sre/internal/telegram"
@@ -48,6 +49,7 @@ func run() (err error) {
 		reasoning     = flag.Bool("reasoning", false, "print reasoning content to stderr")
 		stream        = flag.Bool("stream", true, "stream tokens as they arrive")
 		configPath    = flag.String("config", "", "host and Telegram configuration YAML (default local only)")
+		mcpMode       = flag.Bool("mcp", false, "serve MCP over HTTP for other agents using the mcp section of -config; can be combined with -telegram")
 		telegramMode  = flag.Bool("telegram", false, "run the Telegram bot instead of the console")
 		telegramState = flag.String("telegram-state", "", "Telegram state file (default $XDG_STATE_HOME/mini-sre/telegram.json or ~/.local/state/mini-sre/telegram.json)")
 		telegramTasks = flag.String("telegram-tasks", "", "Scheduled tasks JSON file (default tasks.json beside Telegram state)")
@@ -68,6 +70,9 @@ func run() (err error) {
 	if *telegramMode && (*configPath == "" || len(flag.Args()) != 0) {
 		return fmt.Errorf("telegram mode requires -config and does not accept a positional prompt")
 	}
+	if *mcpMode && (*configPath == "" || len(flag.Args()) != 0) {
+		return fmt.Errorf("mcp mode requires -config and does not accept a positional prompt")
+	}
 	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithCancelCause(signalCtx)
@@ -87,6 +92,26 @@ func run() (err error) {
 	client, err := agent.New(cfg)
 	if err != nil {
 		return err
+	}
+
+	if *mcpMode {
+		server := mcp.New(hostConfig.Current, func() *session.Session {
+			return &session.Session{Turn: client.Chat, Tools: toolSpecs(), RunTool: mcpToolRunner(hostConfig.Current, pool)}
+		}, version, os.Stderr)
+		if !*telegramMode {
+			return server.Run(ctx)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if err := server.Run(ctx); err != nil {
+				cancel(err)
+			}
+		}()
+		defer func() {
+			cancel(nil)
+			<-done
+		}()
 	}
 
 	if *telegramMode {
@@ -196,10 +221,28 @@ func toolSpecs() []agent.Tool {
 	return out
 }
 
-func toolRunner(current func() config.Config, pool *remote.Pool) func(ctx context.Context, call agent.ToolCall) (string, error) {
+type toolFunc = func(ctx context.Context, call agent.ToolCall) (string, error)
+
+func toolRunner(current func() config.Config, pool *remote.Pool) toolFunc {
+	return runTools(func() *remote.Runner {
+		return &remote.Runner{Config: current(), Pool: pool}
+	})
+}
+
+// mcpToolRunner limits calls from other agents to mcp.allowed_hosts.
+func mcpToolRunner(current func() config.Config, pool *remote.Pool) toolFunc {
+	return runTools(func() *remote.Runner {
+		cfg := current()
+		// Nil would allow every host, for example after the section is removed on reload.
+		allowed := append([]string{}, cfg.MCP.AllowedHosts...)
+		return &remote.Runner{Config: cfg, Pool: pool, AllowedHosts: allowed}
+	})
+}
+
+func runTools(newRunner func() *remote.Runner) toolFunc {
 	return func(ctx context.Context, call agent.ToolCall) (string, error) {
 		// The connection and redaction must use the same configuration snapshot.
-		registry := tools.Registry(&remote.Runner{Config: current(), Pool: pool})
+		registry := tools.Registry(newRunner())
 		run, ok := registry[call.Name]
 		if !ok {
 			return "", fmt.Errorf("unknown tool %q", call.Name)
