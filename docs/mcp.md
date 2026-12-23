@@ -50,7 +50,21 @@ ExecStart=
 ExecStart=%h/mini-sre/mini-sre -config %h/mini-sre/hosts.yaml -telegram -mcp
 ```
 
-Then run `systemctl --user restart mini-sre.service`.
+Then restart the service and check that the log contains `mcp: listening on`:
+
+```bash
+systemctl --user restart mini-sre.service
+journalctl --user -u mini-sre.service -n 20
+```
+
+The `mcp` section alone does not open a port; `-mcp` is always required.
+
+### Update an existing installation
+
+Update MiniSRE first, then add the `mcp` section and the override. Versions without
+MCP support reject both, so the service, including the bot, would not start. Remove
+both before going back to such a version. The installer keeps `hosts.yaml` and the
+override on later updates.
 
 With `-telegram -mcp`, an MCP startup error, such as an unavailable address or an
 invalid certificate, stops the bot too.
@@ -68,8 +82,25 @@ claude mcp add --transport http mini-sre http://SERVER:8787/mcp \
   --header "Authorization: Basic $(printf '%s' 'repo-agent:replace-me' | base64 -w0)"
 ```
 
-If the server certificate uses a private CA, start Claude Code with
-`NODE_EXTRA_CA_CERTS=/path/to/ca.pem`.
+With TLS, use an `https://` URL whose host name or IP address is listed in the server
+certificate's subject alternative names.
+
+Claude Code takes certificates from environment variables, not from `claude mcp add`.
+Set them before starting it:
+
+```bash
+# The server certificate is issued by a private CA that the system does not trust.
+export NODE_EXTRA_CA_CERTS=/path/to/ca.pem
+
+# The server sets client_ca_file. Basic authentication is still required.
+export CLAUDE_CODE_CLIENT_CERT=/path/to/client.pem
+export CLAUDE_CODE_CLIENT_KEY=/path/to/client-key.pem
+```
+
+They can also be stored under `env` in `~/.claude/settings.json`. See Claude Code's
+[network configuration](https://code.claude.com/docs/en/network-config.md). Client
+certificates have not been tested with Claude Code against this server; set up TLS
+with basic authentication first, then add `client_ca_file`.
 
 ## Dialogs
 
