@@ -425,12 +425,16 @@ Values that look like secrets are also replaced with `[redacted]` in all tool
 results and errors, for CLI, Telegram, scheduled checks and MCP:
 
 - settings whose name ends in a word such as `password`, `secret`, `token` or
-  `api_key`, in env, YAML, JSON and INI forms, including inside log messages;
+  `api_key`, in env, YAML, JSON and INI forms, Kubernetes `name`/`value` pairs and
+  Redis `requirepass`;
+- inside log messages, `name=value` and quoted values;
 - passwords in URLs, `Authorization` headers and flags such as `--password VALUE`;
 - JWTs and AWS, GitHub, GitLab, Slack and `sk-` API tokens;
 - private keys, and blocks of base64 lines, which also hides certificate bodies.
 
-Setting names stay visible. This is best effort: secrets with unusual names,
+Setting names stay visible. In log messages, unquoted text after `name:` is kept, since
+it usually explains an error, so `login password: VALUE` is not masked. This is best
+effort: secrets with unusual names, private keys read one line at a time,
 multi-line YAML values and other unknown formats are not detected, and a file search
 still reveals whether its pattern matched. Limit access with local/SSH user
 permissions for files that must never be read.

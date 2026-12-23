@@ -11,7 +11,6 @@ import (
 
 	"mini-sre/internal/agent"
 	"mini-sre/internal/investigation"
-	"mini-sre/internal/remote"
 	"mini-sre/internal/tools"
 )
 
@@ -78,6 +77,7 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, req rpcRequest) {
 		writeJSON(w, http.StatusOK, success(req.ID, textResult(err.Error(), true)))
 		return
 	}
+	s.logQuestion(r.RemoteAddr, dialog.id, params.Arguments.Question)
 
 	// Answers take minutes, so stream at once: clients time out on silent responses.
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -151,9 +151,8 @@ func (s *Server) ask(ctx context.Context, dialog *dialog, question string, onChe
 			return nil
 		},
 	})
-	s.log.Printf("question answered duration=%s checks=%d failed=%t", time.Since(begin).Round(time.Millisecond), len(result.Checks), err != nil)
+	s.logOutcome(dialog.id, result.Checks, time.Since(begin), err)
 	if err != nil {
-		s.log.Print(remote.RedactRuntimeSecrets(err.Error()))
 		return textResult(partialAnswer(dialog.id, err, result.Checks), true)
 	}
 	return textResult(answer(dialog.id, result), false)
@@ -178,13 +177,17 @@ func answer(id string, result investigation.Result) string {
 }
 
 func checkLine(check investigation.Check) string {
-	status := "ok"
-	if check.Denied {
-		status = "denied"
-	} else if check.Err != nil {
-		status = "failed"
+	return fmt.Sprintf("- %s %s: %s\n", check.Tool, check.Arguments, checkStatus(check))
+}
+
+func checkStatus(check investigation.Check) string {
+	switch {
+	case check.Denied:
+		return "denied"
+	case check.Err != nil:
+		return "failed"
 	}
-	return fmt.Sprintf("- %s %s: %s\n", check.Tool, check.Arguments, status)
+	return "ok"
 }
 
 // partialAnswer returns raw observations, because the failed turn is not kept in the dialog.

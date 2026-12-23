@@ -50,9 +50,9 @@ func Registry(runner *remote.Runner) map[string]Func {
 			}
 			out, err := runDefinition(ctx, def, t, raw)
 			if err != nil {
-				return "", errors.New(maskSecrets(runner.Redact(err.Error())))
+				return "", errors.New(MaskSecrets(runner.Redact(err.Error())))
 			}
-			return capToolResult(maskSecrets(runner.Redact(out))), nil
+			return capToolResult(MaskSecrets(runner.Redact(out))), nil
 		}
 	}
 	return registry

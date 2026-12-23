@@ -52,6 +52,9 @@ ExecStart=%h/mini-sre/mini-sre -config %h/mini-sre/hosts.yaml -telegram -mcp
 
 Then run `systemctl --user restart mini-sre.service`.
 
+With `-telegram -mcp`, an MCP startup error, such as an unavailable address or an
+invalid certificate, stops the bot too.
+
 Credential and `allowed_hosts` changes apply after the YAML file is saved; removing the `mcp` section
 blocks all requests. Restart the process after changing the address or TLS files,
 including after certificate renewal.
@@ -76,7 +79,8 @@ clarifying question or ask a follow-up. Omit it to start a new dialog.
 
 Dialogs are kept in memory: they expire after an hour without questions and are
 lost on restart. At most 32 are kept; the least recently used idle dialog is
-removed first. One dialog answers one question at a time, and up to four
+removed first. A dialog remembers its last 10 answered questions; repeat older
+context when it matters. One dialog answers one question at a time, and up to four
 investigations run concurrently.
 
 An investigation is limited to five minutes. The server streams progress while it
@@ -94,11 +98,28 @@ list does not affect CLI or Telegram. A `jump_host` does not need to be listed t
 carry the connection.
 
 The list limits where commands run, not what those hosts can reach: HTTP, DNS, ping
-and port checks from an allowed host can target any address on its network. The agent's own SSH and TLS private key files cannot be
+and port checks from an allowed host can target any address it can reach. A calling
+agent misled by content in a repository could use `curl_http` to send data out or to
+call an internal GET endpoint that changes state. Restrict outgoing traffic with a
+firewall if that matters. The agent's own SSH and TLS private key files cannot be
 read through `local`.
 
 Answers go to the calling agent and its model provider. Configured passwords and
 known runtime credentials are redacted. Other values that look like secrets are
 [masked on a best-effort basis](tools.md#files), so some may remain.
+Masking does not replace file permissions: connect as an unprivileged user that cannot
+read files the calling agent must not see.
+
+## Audit log
+
+The server logs to stderr each question with the client address and dialog ID, every
+check with its arguments and status, and the outcome. Failed logins are logged at most
+once per 10 seconds with a count of suppressed entries. Secrets are masked in the same
+way, and long text is truncated. Answers and tool output are not logged. For the user
+service:
+
+```bash
+journalctl --user -u mini-sre.service | grep 'mcp:'
+```
 
 The server supports MCP protocol versions `2025-06-18` and `2025-11-25`.

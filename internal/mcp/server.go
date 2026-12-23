@@ -43,6 +43,7 @@ type Server struct {
 	version   string
 	log       *log.Logger
 	dialogs   *dialogs
+	failures  loginFailures
 	timeout   time.Duration
 	keepalive time.Duration
 }
@@ -149,6 +150,7 @@ type rpcResponse struct {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !s.authorized(r) {
+		s.logLoginFailure(r, time.Now())
 		w.Header().Set("WWW-Authenticate", `Basic realm="mini-sre", charset="UTF-8"`)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return

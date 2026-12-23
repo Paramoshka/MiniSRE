@@ -21,6 +21,14 @@ func TestMaskSecrets(t *testing.T) {
 		{`{"apiKey": "a\"b", "port": 5}`, `{"apiKey": "[redacted]", "port": 5}`},
 		{`{"token":{"password":"x"}}`, `{"token":{"password":"[redacted]"}}`},
 		{"SECRET_KEY_BASE=abc", "SECRET_KEY_BASE=[redacted]"},
+		{"password: hunter2 # required", "password: [redacted]"},
+		{"# password: hunter2", "# password: [redacted]"},
+		{"auth: {user: a, password: hunter2}", "auth: {user: a, password: [redacted]"},
+		{"requirepass hunter2", "requirepass [redacted]"},
+		{"- name: DB_PASSWORD\n  value: hunter2\n- name: X", "- name: DB_PASSWORD\n  value: [redacted]\n- name: X"},
+		{`{"name":"DB_PASSWORD","value":"hunter2"}`, `{"name":"DB_PASSWORD","value":"[redacted]"}`},
+		{"connect failed password=hunter2 host=db", "connect failed password=[redacted] host=db"},
+		{"Authorization: 0123456789abcdef0123", "Authorization: [redacted]"},
 		// Log messages keep their context.
 		{`time=1 msg="login token=abc" level=info`, `time=1 msg="login token=[redacted]" level=info`},
 		{`{"msg":"token=abc","level":"error"}`, `{"msg":"token=[redacted]","level":"error"}`},
@@ -46,12 +54,21 @@ func TestMaskSecrets(t *testing.T) {
 		{"sre ALL=(root) NOPASSWD: /usr/bin/id", "sre ALL=(root) NOPASSWD: /usr/bin/id"},
 		{"passwd:         files systemd", "passwd:         files systemd"},
 		{"passwd: hunter2", "passwd: [redacted]"},
+		{"password: authentication failed for user bob", "password: authentication failed for user bob"},
+		{"sshd: password: authentication failed", "sshd: password: authentication failed"},
+		{"Unexpected token: } in JSON", "Unexpected token: } in JSON"},
+		{"token: expired at 10:00", "token: expired at 10:00"},
+		{"Authorization: user bob lacks role admin", "Authorization: user bob lacks role admin"},
+		{"pass=10 fail=2", "pass=10 fail=2"},
+		{"requirepass \"\"", "requirepass \"\""},
+		{"- name: DB_HOST\n  value: db", "- name: DB_HOST\n  value: db"},
+		{strings.Repeat("ab12", 16) + "\n" + strings.Repeat("cd34", 16), strings.Repeat("ab12", 16) + "\n" + strings.Repeat("cd34", 16)},
 		{"cache_key: a, monkey=b, bypass: on", "cache_key: a, monkey=b, bypass: on"},
 		{"http://localhost:8080/a@b", "http://localhost:8080/a@b"},
 		{"Key ID: SHA256:abc", "Key ID: SHA256:abc"},
 	} {
-		if got := maskSecrets(tc.in); got != tc.want {
-			t.Errorf("maskSecrets(%q)\n got %q\nwant %q", tc.in, got, tc.want)
+		if got := MaskSecrets(tc.in); got != tc.want {
+			t.Errorf("MaskSecrets(%q)\n got %q\nwant %q", tc.in, got, tc.want)
 		}
 	}
 }
@@ -66,7 +83,7 @@ func TestMaskPrivateKeys(t *testing.T) {
 		"file": key, "numbered": numbered, "JSON": escaped, "without end": key[:len(key)-40],
 		"body only": body, "indented": "  " + strings.ReplaceAll(key, "\n", "\n  "),
 	} {
-		got := maskSecrets("before.\n" + text + "\n[after]")
+		got := MaskSecrets("before.\n" + text + "\n[after]")
 		if strings.Contains(got, "Ab1/") || !strings.HasPrefix(got, "before.\n") || !strings.HasSuffix(got, "[after]") {
 			t.Errorf("%s: %q", name, got)
 		}
@@ -76,7 +93,7 @@ func TestMaskPrivateKeys(t *testing.T) {
 func TestMaskSecretsHandlesLargeOutput(t *testing.T) {
 	for _, unit := range []string{"a", "key", "token=", "password: x\n", "http://a:", `"`} {
 		started := time.Now()
-		maskSecrets(strings.Repeat(unit, maxToolResult/len(unit)))
+		MaskSecrets(strings.Repeat(unit, maxToolResult/len(unit)))
 		if elapsed := time.Since(started); elapsed > 5*time.Second {
 			t.Errorf("unit %q took %s", unit, elapsed)
 		}

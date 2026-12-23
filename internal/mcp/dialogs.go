@@ -13,6 +13,8 @@ const (
 	maxDialogs = 32
 	maxActive  = 4
 	dialogTTL  = time.Hour
+	// Every question resends the history, so long dialogs would keep getting slower and costlier.
+	maxDialogTurns = 10
 )
 
 type dialog struct {
@@ -70,6 +72,7 @@ func (d *dialogs) acquire(id string) (*dialog, error) {
 		}
 		s := d.newSession()
 		s.SystemPrompt = session.DefaultSystemPrompt + agentPrompt
+		s.MaxHistoryTurns = maxDialogTurns
 		item = &dialog{id: rand.Text(), session: s}
 		d.byID[item.id] = item
 	}

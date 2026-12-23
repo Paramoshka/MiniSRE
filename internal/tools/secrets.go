@@ -19,41 +19,63 @@ var (
 	base64Block = regexp.MustCompile(`(?m)(?:^[ \t]*(?:\d+[:-])?[ \t]*[A-Za-z0-9+/]{64,76}[ \t]*\r?(?:\n|$)){2,}` +
 		`(?:^[ \t]*(?:\d+[:-])?[ \t]*[A-Za-z0-9+/]{4,76}={0,2}[ \t]*\r?$)?`)
 
-	authorizationValue = regexp.MustCompile(`(?i)(authorization\\?["']?[ \t]*[:=][ \t]*\\?["']?(?:(?:basic|bearer|digest|token|negotiate|apikey)[ \t]+)?)[^\s"'\\][^\r\n"'\\]*`)
-	bearerValue        = regexp.MustCompile(`(?i)\b(bearer[ \t]+)[A-Za-z0-9._~+/=-]{16,}`)
-	urlPassword        = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://[^\s/:@"']*:)[^\s/"']+@`)
-	secretFlag         = regexp.MustCompile(`(?i)((?:^|\s)--?[a-z0-9-]*(?:password|passwd|passphrase|token|secret|api-key)[ \t]+)[^\s-]\S*`)
-	knownToken         = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*` + // JWT
+	hexLines = regexp.MustCompile(`^(?:[ \t]*(?:\d+[:-])?[ \t]*[0-9A-Fa-f]+[ \t]*(?:\r?\n|$))+$`)
+
+	// Without a scheme only a long single word is a credential; the rest is text.
+	authorizationValue = regexp.MustCompile(`(?i)(authorization\\?["']?[ \t]*[:=][ \t]*\\?["']?)` +
+		`(?:((?:basic|bearer|negotiate|apikey)[ \t]+)[^\s"'\\]+|(digest[ \t]+)[^\r\n]+|(token[ \t]+)?[^\s"'\\]{16,})`)
+	bearerValue   = regexp.MustCompile(`(?i)\b(bearer[ \t]+)[A-Za-z0-9._~+/=-]{16,}`)
+	urlPassword   = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://[^\s/:@"']*:)[^\s/"']+@`)
+	redisPassword = regexp.MustCompile(`(?mi)^([ \t]*(?:\d+[:-])?[ \t]*#?[ \t]*requirepass[ \t]+)(?:"[^"\r\n]+"|[^\s"]\S*)`)
+	secretFlag    = regexp.MustCompile(`(?i)((?:^|\s)--?[a-z0-9-]*(?:password|passwd|passphrase|token|secret|api-key)[ \t]+)[^\s-]\S*`)
+	knownToken    = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*` + // JWT
 		`|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b` +
 		`|\bgh[opsur]_[A-Za-z0-9]{36,}|\bgithub_pat_[A-Za-z0-9_]{22,}|\bglpat-[A-Za-z0-9_-]{20,}` +
 		`|\bxox[abeprs]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9_-]{20,}`)
 
 	// Candidates only: isSecretName decides by whole words.
 	secretAssignment = regexp.MustCompile(`(?i)([a-z0-9_.-]*(?:pass|pwd|secret|token|key|credential)[a-z0-9_.-]*)\\?["']?[ \t]*[:=][ \t]*`)
-	quotedValue      = regexp.MustCompile(`^(?:\\"(?:[^"\\\r\n]|\\[^"\r\n])*\\"|"(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*')`)
-	inlineValue      = regexp.MustCompile(`^(?:[^\s"'&\\]|\\[^nrt"'\s])+`)
-	nameServices     = regexp.MustCompile(`^(?:files|compat|db|sss|systemd|ldap|winbind)(?:\s|$)`)
-	settingPrefix    = regexp.MustCompile(`^[ \t]*(?:\d+(?:[:-]|[ \t]))?[ \t]*(?:-[ \t]+)?(?:export[ \t]+)?["']?$`)
-	emptyValue       = regexp.MustCompile(`(?i)^(?:null|nil|<nil>|none|true|false|~|[|>][+-]?|[{\[]|[{\[]["{\[].*|\$\{\w+\}|\{\{.*\}\})[,;]?$`)
+	// Kubernetes-style pairs: name: DB_PASSWORD, then value: ...
+	namedValue   = regexp.MustCompile(`(?i)\bname["']?[ \t]*:[ \t]*["']?([a-z0-9_.-]+)["']?[ \t]*,?\s*(?:\d+[:-])?\s*["']?value["']?[ \t]*:[ \t]*`)
+	failureText  = regexp.MustCompile(`(?i)\s.*\b(?:failed|failure|denied|invalid|incorrect|expired|rejected|required|mismatch|missing|wrong|error)\b|^\S*(?:failed|denied|invalid|incorrect|expired|rejected|required|mismatch|missing|wrong|error)\S*\s`)
+	counterValue = regexp.MustCompile(`^\d{1,4}(?:[\s,;]|$)`)
+
+	quotedValue   = regexp.MustCompile(`^(?:\\"(?:[^"\\\r\n]|\\[^"\r\n])*\\"|"(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*')`)
+	inlineValue   = regexp.MustCompile(`^(?:[^\s"'&\\]|\\[^nrt"'\s])+`)
+	nameServices  = regexp.MustCompile(`^(?:files|compat|db|sss|systemd|ldap|winbind)(?:\s|$)`)
+	settingPrefix = regexp.MustCompile(`^[ \t]*(?:\d+(?:[:-]|[ \t]))?[ \t]*(?:[#;][ \t]*)?(?:-[ \t]+)?(?:export[ \t]+)?["']?$`)
+	emptyValue    = regexp.MustCompile(`(?i)^(?:null|nil|<nil>|none|true|false|~|[|>][+-]?|[{\[]|[{\[]["{\[].*|[^\w\s]{1,3}|\$\{\w+\}|\{\{.*\}\})[,;]?$`)
 )
 
-// maskSecrets hides values that look like credentials. It recognizes common
+// MaskSecrets hides values that look like credentials. It recognizes common
 // formats only and cannot guarantee that no secret remains.
-func maskSecrets(text string) string {
+func MaskSecrets(text string) string {
 	text = privateKeyBlock.ReplaceAllString(text, "[redacted private key]")
-	text = base64Block.ReplaceAllString(text, "[redacted base64 block]\n")
+	text = base64Block.ReplaceAllStringFunc(text, func(block string) string {
+		if hexLines.MatchString(block) { // Checksums and container IDs.
+			return block
+		}
+		return "[redacted base64 block]\n"
+	})
 	text = urlPassword.ReplaceAllString(text, "${1}"+maskedSecret+"@")
-	text = authorizationValue.ReplaceAllString(text, "${1}"+maskedSecret)
+	text = authorizationValue.ReplaceAllString(text, "${1}${2}${3}${4}"+maskedSecret)
 	text = bearerValue.ReplaceAllString(text, "${1}"+maskedSecret)
 	text = knownToken.ReplaceAllString(text, maskedSecret)
-	text = maskAssignments(text)
+	text = redisPassword.ReplaceAllString(text, "${1}"+maskedSecret)
+	text = maskMatches(text, namedValue, func(name, _, _, rest string) (string, int) {
+		return maskValue(name, rest, true)
+	})
+	text = maskMatches(text, secretAssignment, maskAssignment)
 	return secretFlag.ReplaceAllString(text, "${1}"+maskedSecret)
 }
 
-func maskAssignments(text string) string {
+// maskMatches passes each secret name matched by the pattern's first group to
+// mask, with the line before it, its separator and the text after the match.
+// mask returns a replacement and the number of bytes it replaces in that text.
+func maskMatches(text string, pattern *regexp.Regexp, mask func(name, line, separator, rest string) (string, int)) string {
 	var out strings.Builder
 	for start := 0; ; {
-		match := secretAssignment.FindStringSubmatchIndex(text[start:])
+		match := pattern.FindStringSubmatchIndex(text[start:])
 		if match == nil {
 			out.WriteString(text[start:])
 			return out.String()
@@ -62,14 +84,33 @@ func maskAssignments(text string) string {
 		out.WriteString(text[start:valueStart])
 		start = valueStart
 		if name := text[nameStart:nameEnd]; isSecretName(name) {
-			// A setting on its own line may contain spaces and punctuation; inside a
-			// log message the value ends earlier to keep the surrounding text.
 			line := text[strings.LastIndexByte(text[:nameStart], '\n')+1 : nameStart]
-			masked, length := maskValue(name, text[valueStart:], settingPrefix.MatchString(line))
+			masked, length := mask(name, line, text[nameEnd:valueStart], text[valueStart:])
 			out.WriteString(masked)
 			start += length
 		}
 	}
+}
+
+func maskAssignment(name, line, separator, rest string) (string, int) {
+	// A setting on its own line may contain spaces and punctuation; inside a log
+	// message the value ends earlier to keep the surrounding text.
+	ownLine := settingPrefix.MatchString(line)
+	if strings.Contains(separator, ":") && quotedValue.FindString(rest) == "" {
+		// "name: text" inside a message is usually an explanation, not a value.
+		if !ownLine && !strings.Contains(line, "{") {
+			return "", 0
+		}
+		text, _, _ := strings.Cut(rest, "\n")
+		// A trailing YAML comment says nothing about the value before it.
+		if !strings.Contains(text, " #") && failureText.MatchString(text) {
+			return "", 0
+		}
+	}
+	if strings.EqualFold(name, "pass") && counterValue.MatchString(rest) {
+		return "", 0
+	}
+	return maskValue(name, rest, ownLine)
 }
 
 // maskValue returns the replacement for the value at the start of text and the
