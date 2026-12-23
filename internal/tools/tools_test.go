@@ -238,3 +238,21 @@ func TestSpecs(t *testing.T) {
 		}
 	}
 }
+
+func TestCreatesFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw string
+		want      bool
+	}{
+		{"curl_http", `{"url":"http://localhost/a","download":true}`, true},
+		{"curl_http", `{"url":"http://localhost/a"}`, false},
+		{"run_pipeline", `{"source":{"tool":"get_load_average"},"stdout":"file"}`, true},
+		{"run_pipeline", `{"source":{"tool":"get_load_average"},"stderr":"file"}`, true},
+		{"run_pipeline", `{"source":{"tool":"get_load_average"}}`, false},
+		{"get_memory", `{}`, false},
+	} {
+		if got := CreatesFiles(tc.name, json.RawMessage(tc.raw)); got != tc.want {
+			t.Errorf("CreatesFiles(%s, %s) = %t", tc.name, tc.raw, got)
+		}
+	}
+}

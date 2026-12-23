@@ -391,6 +391,7 @@ Names starting with a dot are forbidden, including `.env`, `.ssh`, `.aws`,
 `.config`, `.` and `..`. A normal-looking symlink pointing into a hidden
 directory is also rejected. Directories, devices, FIFOs and sockets are rejected
 before reading. Symlinks to ordinary allowed files are supported.
+On `local`, the private keys configured as `key_file` are rejected too.
 Sensitive `/proc` components `environ`, `cmdline`, `mem`, `fd` and `fdinfo`
 are forbidden, including process aliases and task paths. This applies to local
 and SSH file tools and file sources in pipelines. Both the requested and resolved
@@ -419,8 +420,24 @@ saved in Telegram conversation history. Configured SSH passwords, the executor's
 are automatically redacted
 from tool responses. Proxy masking covers `TELEGRAM_HTTP_PROXY`, `HTTP_PROXY`,
 `HTTPS_PROXY`, `ALL_PROXY` and the lowercase standard proxy variables.
-Other application secrets and credentials known only to a remote host are not
-covered. Limit access with local/SSH user permissions when needed.
+
+Values that look like secrets are also replaced with `[redacted]` in all tool
+results and errors, for CLI, Telegram, scheduled checks and MCP:
+
+- settings whose name ends in a word such as `password`, `secret`, `token` or
+  `api_key`, in env, YAML, JSON and INI forms, Kubernetes `name`/`value` pairs and
+  Redis `requirepass`;
+- inside log messages, `name=value` and quoted values;
+- passwords in URLs, `Authorization` headers and flags such as `--password VALUE`;
+- JWTs and AWS, GitHub, GitLab, Slack and `sk-` API tokens;
+- private keys, and blocks of base64 lines, which also hides certificate bodies.
+
+Setting names stay visible. In log messages, unquoted text after `name:` is kept, since
+it usually explains an error, so `login password: VALUE` is not masked. This is best
+effort: secrets with unusual names, private keys read one line at a time,
+multi-line YAML values and other unknown formats are not detected, and a file search
+still reveals whether its pattern matched. Limit access with local/SSH user
+permissions for files that must never be read.
 
 ## Network diagnostics
 

@@ -279,3 +279,31 @@ func TestFileToolsRejectMalformedPathChecks(t *testing.T) {
 		})
 	}
 }
+
+func TestFileToolsRejectConfiguredPrivateKeys(t *testing.T) {
+	dir := t.TempDir()
+	sshKey, tlsKey, link, other := filepath.Join(dir, "ssh"), filepath.Join(dir, "tls"), filepath.Join(dir, "link"), filepath.Join(dir, "other")
+	for _, path := range []string{sshKey, tlsKey, other} {
+		if err := os.WriteFile(path, []byte("content\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(sshKey, link); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{Hosts: map[string]config.Host{"web": {KeyFile: sshKey}}}
+	cfg.MCP.TLS.KeyFile = tlsKey
+	registry := Registry(&remote.Runner{Config: cfg})
+	for path, allowed := range map[string]bool{sshKey: false, tlsKey: false, link: false, other: true} {
+		for name, raw := range map[string]string{
+			"read_file":    `{"path":"` + path + `"}`,
+			"search_file":  `{"path":"` + path + `","pattern":"content"}`,
+			"run_pipeline": `{"source":{"tool":"read_file","args":{"path":"` + path + `"}}}`,
+		} {
+			out, err := registry[name](context.Background(), json.RawMessage(raw))
+			if (err == nil) != allowed || strings.Contains(out, "content") != allowed {
+				t.Errorf("%s %s: %q, %v", name, filepath.Base(path), out, err)
+			}
+		}
+	}
+}

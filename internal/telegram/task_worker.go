@@ -8,10 +8,10 @@ import (
 	"io"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"mini-sre/internal/agent"
+	"mini-sre/internal/investigation"
 	"mini-sre/internal/session"
 )
 
@@ -36,8 +36,6 @@ type taskDelivery struct {
 }
 
 func (b *Bot) checkTask(ctx context.Context, task scheduledTask) taskOutcome {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
 	language := b.currentLanguage()
 	if !slices.Contains(b.users(), task.OwnerID) {
 		return taskOutcome{"unknown", localized(language, "Доступ владельца задачи отозван.", "Task owner access has been revoked.")}
@@ -45,53 +43,29 @@ func (b *Bot) checkTask(ctx context.Context, task scheduledTask) taskOutcome {
 	s := b.newSession()
 	s.SystemPrompt = session.DefaultSystemPrompt + scheduledPrompt
 	s.Language = language
-	mutating := make(map[string]bool)
-	allowedTools := make([]agent.Tool, 0, len(s.Tools))
-	for _, tool := range s.Tools {
-		if tool.Mutating {
-			mutating[tool.Name] = true
-			continue
-		}
-		allowedTools = append(allowedTools, tool)
-	}
-	s.Tools = allowedTools
-	run := s.RunTool
-	var probeSucceeded, probeFailed atomic.Bool
-	if run != nil {
-		s.RunTool = func(ctx context.Context, call agent.ToolCall) (string, error) {
-			if mutating[call.Name] {
-				probeFailed.Store(true)
-				return "", errors.New("tasks: mutating tools are forbidden in scheduled checks")
-			}
+	report, err := investigation.Run(ctx, s, investigation.Request{
+		Question: task.Prompt,
+		Timeout:  2 * time.Minute,
+		Deny: func(agent.ToolCall) error {
 			if !slices.Contains(b.users(), task.OwnerID) {
-				probeFailed.Store(true)
-				return "", errors.New("tasks: owner access revoked")
+				return errors.New("tasks: owner access revoked")
 			}
-			out, err := run(ctx, call)
-			if call.Name != "list_hosts" {
-				if err != nil {
-					probeFailed.Store(true)
-				} else {
-					probeSucceeded.Store(true)
-				}
-			}
-			return out, err
-		}
-	}
-	response, err := s.Ask(ctx, task.Prompt)
+			return nil
+		},
+	})
 	if err != nil {
 		b.log(err)
 		return taskOutcome{"unknown", localized(language, "Не удалось выполнить проверку. Подробности — в журнале агента.", "Could not run the check. See the agent log for details.")}
 	}
 	var result taskOutcome
-	dec := json.NewDecoder(strings.NewReader(response.Content))
+	dec := json.NewDecoder(strings.NewReader(report.Answer))
 	dec.DisallowUnknownFields()
 	var extra any
 	if err := dec.Decode(&result); err != nil || dec.Decode(&extra) != io.EOF ||
 		!validTaskStatus(result.Status, false) || strings.TrimSpace(result.Summary) == "" {
 		return taskOutcome{"unknown", localized(language, "Модель вернула некорректный результат проверки.", "The model returned an invalid check result.")}
 	}
-	if !probeSucceeded.Load() || (probeFailed.Load() && result.Status == "ok") {
+	if !report.ProbeSucceeded() || (report.ProbeFailed() && result.Status == "ok") {
 		return taskOutcome{"unknown", localized(language, "Инструменты не подтвердили результат проверки. ", "The tools did not confirm the check result. ") + result.Summary}
 	}
 	return result

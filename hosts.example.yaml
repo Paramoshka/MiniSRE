@@ -29,3 +29,14 @@ telegram:
 
 # Enable only after installing mini-sre-lab on the selected hosts.
 lab_hosts: []
+
+# Used only with -mcp: lets other agents ask questions over HTTP. See docs/mcp.md.
+# mcp:
+#   listen_address: 127.0.0.1:8787
+#   allowed_hosts: [web-1] # Required; list local explicitly to include it.
+#   basic_auth:
+#     username: repo-agent
+#     password: "replace-me"
+#   tls: # Optional; without it the server uses plain HTTP.
+#     cert_file: tls/server.pem
+#     key_file: tls/server-key.pem

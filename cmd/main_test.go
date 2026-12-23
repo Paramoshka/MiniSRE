@@ -260,3 +260,34 @@ func TestAgentUsesFileTools(t *testing.T) {
 		t.Fatalf("file tool session: response=%+v, error=%v, calls=%d", response, err, calls)
 	}
 }
+
+func TestMCPToolsAreLimitedToAllowedHosts(t *testing.T) {
+	cfg := config.Config{LabHosts: []string{"local"}, Hosts: map[string]config.Host{"web": {}, "db": {}}}
+	cfg.MCP.AllowedHosts = []string{"web"}
+	run := mcpToolRunner(func() config.Config { return cfg }, nil)
+	if out, err := run(context.Background(), agent.ToolCall{Name: "list_hosts"}); err != nil || out != "web" {
+		t.Fatalf("hosts = %q, %v", out, err)
+	}
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, []byte("content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range []agent.ToolCall{
+		{Name: "get_load_average", Arguments: "{}"},
+		{Name: "get_load_average", Arguments: `{"host_id":"db"}`},
+		{Name: "read_file", Arguments: `{"path":"` + file + `"}`},
+		{Name: "run_pipeline", Arguments: `{"source":{"tool":"get_load_average"}}`},
+		{Name: "run_pipeline", Arguments: `{"host_id":"db","source":{"tool":"get_load_average"}}`},
+		{Name: "curl_http", Arguments: `{"url":"http://127.0.0.1:1"}`},
+		{Name: "lab_inspect", Arguments: `{"host_id":"local"}`},
+	} {
+		out, err := run(context.Background(), call)
+		if err == nil || !strings.Contains(err.Error(), "is not available") {
+			t.Errorf("%s %s = %q, %v", call.Name, call.Arguments, out, err)
+		}
+	}
+	cfg.MCP = config.MCP{}
+	if out, err := run(context.Background(), agent.ToolCall{Name: "list_hosts"}); err != nil || out != "" {
+		t.Fatalf("removed section opened hosts: %q, %v", out, err)
+	}
+}

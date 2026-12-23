@@ -50,12 +50,27 @@ func Registry(runner *remote.Runner) map[string]Func {
 			}
 			out, err := runDefinition(ctx, def, t, raw)
 			if err != nil {
-				return "", errors.New(runner.Redact(err.Error()))
+				return "", errors.New(MaskSecrets(runner.Redact(err.Error())))
 			}
-			return capToolResult(runner.Redact(out)), nil
+			return capToolResult(MaskSecrets(runner.Redact(out))), nil
 		}
 	}
 	return registry
+}
+
+// CreatesFiles reports whether a call would save output on the selected host.
+// Such calls are not Mutating, so callers that forbid artifacts must check them.
+func CreatesFiles(name string, raw json.RawMessage) bool {
+	switch name {
+	case "curl_http":
+		args, err := decodeArgs(raw)
+		return err == nil && args.Download
+	case "run_pipeline":
+		var args pipelineArgs
+		err := decodeObject(raw, &args)
+		return err == nil && (args.Stdout == "file" || args.Stderr == "file")
+	}
+	return false
 }
 
 type toolArgs struct {

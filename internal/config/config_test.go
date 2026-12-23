@@ -97,3 +97,41 @@ func TestResponseLanguageConfig(t *testing.T) {
 		t.Fatalf("default without config: %+v, %v", cfg, err)
 	}
 }
+
+func TestMCPConfig(t *testing.T) {
+	const valid = "mcp:\n  listen_address: 127.0.0.1:8787\n  allowed_hosts: [local]\n  basic_auth:\n    username: agent\n    password: secret\n"
+	const files = "  tls:\n    cert_file: tls/cert.pem\n    key_file: /etc/key.pem\n"
+	load := func(content string) (Config, string, error) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "hosts.yaml")
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		return cfg, dir, err
+	}
+	if cfg, _, err := load(valid); err != nil || cfg.MCP.TLS.CertFile != "" {
+		t.Fatalf("plain HTTP config: %+v, %v", cfg.MCP, err)
+	}
+	cfg, dir, err := load(valid + files)
+	if err != nil || cfg.MCP.TLS.CertFile != filepath.Join(dir, "tls/cert.pem") || cfg.MCP.TLS.KeyFile != "/etc/key.pem" {
+		t.Fatalf("TLS config: %+v, %v", cfg.MCP, err)
+	}
+	for _, content := range []string{
+		strings.Replace(valid, "127.0.0.1:8787", "127.0.0.1", 1),
+		strings.Replace(valid, "8787", "70000", 1),
+		strings.Replace(valid, "[local]", "[]", 1),
+		strings.Replace(valid, "[local]", "", 1),
+		strings.Replace(valid, "[local]", "[missing]", 1),
+		strings.Replace(valid, "[local]", "[local, local]", 1),
+		"mcp:\n  allowed_hosts: []\n",
+		strings.Replace(valid, "    password: secret\n", "", 1),
+		strings.Replace(valid, "username: agent", "username: 'a:b'", 1),
+		valid + "  tls:\n    cert_file: cert.pem\n",
+		valid + "  tls:\n    client_ca_file: ca.pem\n",
+	} {
+		if _, _, err := load(content); err == nil || strings.Contains(err.Error(), "secret") {
+			t.Errorf("invalid config %q: %v", content, err)
+		}
+	}
+}

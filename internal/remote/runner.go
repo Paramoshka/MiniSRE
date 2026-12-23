@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,6 +36,9 @@ type Runner struct {
 	Config config.Config
 	// Pool reuses idle SSH connections between commands. Nil disables reuse.
 	Pool *Pool
+	// AllowedHosts limits which hosts may run commands. Nil allows every host.
+	// A jump host may still carry connections to an allowed host.
+	AllowedHosts []string
 }
 
 type Result struct {
@@ -46,12 +50,20 @@ type Result struct {
 
 func (r *Runner) Hosts() []string {
 	ids := make([]string, 0, len(r.Config.Hosts)+1)
-	ids = append(ids, "local")
 	for id := range r.Config.Hosts {
-		ids = append(ids, id)
+		if r.allowed(id) {
+			ids = append(ids, id)
+		}
 	}
-	sort.Strings(ids[1:])
+	sort.Strings(ids)
+	if r.allowed("local") {
+		ids = slices.Insert(ids, 0, "local")
+	}
 	return ids
+}
+
+func (r *Runner) allowed(id string) bool {
+	return r.AllowedHosts == nil || slices.Contains(r.AllowedHosts, id)
 }
 
 func (r *Runner) Run(ctx context.Context, hostID, program string, args ...string) (Result, error) {
@@ -83,6 +95,9 @@ func (r *Runner) RunLab(ctx context.Context, hostID string, request []byte) (Res
 func (r *Runner) runInput(ctx context.Context, hostID string, processGroup bool, timeout time.Duration, input io.Reader, program string, args ...string) (Result, error) {
 	if hostID == "" {
 		hostID = "local"
+	}
+	if !r.allowed(hostID) {
+		return Result{ExitCode: -1}, fmt.Errorf("host %q is not available; use list_hosts", hostID)
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -470,7 +485,7 @@ func shellQuote(value string) string {
 }
 
 func (r *Runner) Redact(value string) string {
-	var passwords []string
+	passwords := []string{r.Config.MCP.BasicAuth.Password}
 	for _, host := range r.Config.Hosts {
 		passwords = append(passwords, host.Password)
 	}
